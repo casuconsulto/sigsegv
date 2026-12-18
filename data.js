@@ -316,4 +316,5 @@ const TUNING_DEFAULTS = {
   orbSpeed: 1, orbDamage: 1, enemyHp: 1, enemySpeed: 1, spawnRate: 1,
   firewallHp: 120, xpRate: 1, rarityLuck: 0,
   gravity: 620, restitution: 0.45, // pachinko fall, low bounce (oz playtest 2026-12-18)
+  barricadeKnockback: 155, barricadeStun: 0.26, // impact weight at the firewall (oz round 2)
 };

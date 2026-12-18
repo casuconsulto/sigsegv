@@ -25,8 +25,8 @@
         <div id="fwbar" title="firewall"><div id="armorfill"></div><div id="fwfill"></div><span id="fwlabel">firewall</span></div>
       </div>
       <div id="hud-right">
-        <button id="btn-pause" aria-label="pause">❚❚</button>
-        <button id="btn-tune" aria-label="tuning panel">⚙</button>
+        <button id="btn-pause" aria-label="pause"><span class="pause-icon" aria-hidden="true"><span></span><span></span></span></button>
+        <button id="btn-tune" aria-label="tuning panel"><svg class="gear-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></button>
       </div>
     </div>
     <div id="hud-sub">
@@ -37,7 +37,6 @@
     </div>
     <div id="banner" class="hidden"></div>
     <button id="btn-supernova" class="hidden">🜂 supernova armed — fire it</button>
-    <div id="loadout"></div>
   </div>
 
   <section id="screen-start" class="screen">
@@ -63,9 +62,10 @@
     </div>
   </section>
 
-  <section id="screen-pause" class="screen hidden">
+  <section id="screen-pause" class="screen hidden scroll">
     <h2>paused</h2>
     <p class="dim" id="pause-stats"></p>
+    <div id="pause-build"></div>
     <button id="btn-unpause" class="big">▶ resume</button>
     <div class="row">
       <button id="btn-pause-settings">accessibility</button>
@@ -144,7 +144,14 @@
 <script src="game.js"></script>
 <script>
 if ('serviceWorker' in navigator) {
-  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return; reloading = true; location.reload();
+  });
+  addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then(reg => reg.update()).catch(() => {});
+  });
 }
 </script>
 </body>
