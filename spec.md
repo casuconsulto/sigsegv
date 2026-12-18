@@ -231,3 +231,21 @@ no real browser on the vm, so anything visual/device is owed oz's phone.
 - meta progression between runs beyond codex knowledge.
 - new game+ shape (post mega boss).
 - exact tuning numbers are tuning-panel/playtest territory, not pre-balanced here.
+
+## 12. research backlog (ad screenshots, 2026-12-18)
+
+oz captured Pachinko RPG ad cards; ideas to consider, audited against v1:
+
+already in v1 under our names:
+- spell power (+25% all orbs) = `sudo`
+- quick cast (all orbs 15% faster) = `overclock`
+- orb level-ups dropping faster = orb leveling/cooldown scaling
+
+not yet in v1, candidates for the combinatorial explosion:
+- **aura**: aoe damage aura around balls (behavior:aura is in the taxonomy, unimplemented). visual: ring/halo per orb, radius grows with level.
+- **knockback passive**: hits shove enemies back down the field (effect:knockback in taxonomy, unimplemented). pairs with firewall defense and stillness builds.
+- **twin cast / fork()**: every cast drops one more orb. strong, probably epic+, visual: paired launch trails.
+- **chain spark**: each hit chains lightning to 2 enemies. needs lightning element (post-v1 roster); distinct from pyro `chain reaction` (burning deaths explode).
+- **napalm pools**: fire blasts leave burning pools for 2s. ground-effect zones; pairs with root-slow (enemies held in pools).
+- **sprout split**: orb splits in two on every hit (behavior:splitter, unimplemented as orb; enemy fork() splits). wood family candidate.
+- **fireburst**: exploding fire orb, drops faster per rank. bomb behavior candidate for pyro.
