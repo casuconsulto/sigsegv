@@ -233,7 +233,7 @@ function spawnEnemy(force){
   }
   const affinities = ['neutral','neutral','fire','wood','void','poison','shield'];
   const affinity = def.forceAffinity || (t<40 ? 'neutral' : choice(affinities));
-  const hpScale = (1 + t/55) * tuning.enemyHp;
+  const hpScale = (1 + t/70) * tuning.enemyHp; // gentler hp ramp offsets faster spawns
   const en = {
     def, affinity, x: rand(30, W-30), y: H + 30, r: def.radius,
     hp: def.hp*hpScale, maxHp: def.hp*hpScale, speed: def.speed*rand(0.85,1.15),
@@ -333,7 +333,7 @@ function gainXp(n){
   G.xp += n * S.xpMul * tuning.xpRate;
   while (G.xp >= G.xpNext){
     G.xp -= G.xpNext; G.level++;
-    G.xpNext = Math.round(6 + G.level*4.2);
+    G.xpNext = Math.round(6 + G.level*3.6);
     G.pendingLevelups = (G.pendingLevelups||0)+1;
   }
 }
@@ -453,12 +453,14 @@ function update(dt){
   if (!G.bossSpawned && G.t >= BOSS.at){ G.bossSpawned = true; spawnBoss(); }
   // spawning: continuous pressure + pulses
   G.spawnTimer -= dt;
-  const interval = clamp(1.15 - G.t/260, 0.32, 1.15) / tuning.spawnRate;
+  // faster pressure (oz playtest): ~40% shorter interval, pulses earlier
+  const interval = clamp(0.82 - G.t/300, 0.24, 0.82) / tuning.spawnRate;
   if (G.spawnTimer<=0 && G.enemies.length<140){
     G.spawnTimer = interval;
     spawnEnemy();
-    if (G.t>70 && Math.random()<0.35) spawnEnemy();
-    if (G.t>150 && Math.random()<0.3) spawnEnemy();
+    if (G.t>45 && Math.random()<0.4) spawnEnemy();
+    if (G.t>110 && Math.random()<0.35) spawnEnemy();
+    if (G.t>185 && Math.random()<0.3) spawnEnemy();
   }
   G.eliteTimer -= dt;
   if (G.eliteTimer<=0){ G.eliteTimer = rand(38,52); spawnEnemy({elite:true}); }
@@ -516,18 +518,20 @@ function update(dt){
   // balls
   for (const b of G.balls){
     b.life -= dt;
-    b.vy += 260*dt; // gravity: pachinko fall
-    const sp = Math.hypot(b.vx,b.vy), maxSp = b.def.speed*1.25;
+    // pachinko fall (oz playtest): strong gravity, balls tend to the bottom.
+    // boomerang return is exempt so its homing still beats gravity.
+    if (!b.returning) b.vy += tuning.gravity*dt;
+    const sp = Math.hypot(b.vx,b.vy), maxSp = b.def.speed*1.45;
     if (sp>maxSp){ b.vx*=maxSp/sp; b.vy*=maxSp/sp; }
     b.x += b.vx*dt; b.y += b.vy*dt;
     if (!settings.reduced){ b.trail.push({x:b.x,y:b.y}); if(b.trail.length>7) b.trail.shift(); }
-    if (b.x<b.r){ b.x=b.r; b.vx=Math.abs(b.vx); }
-    if (b.x>W-b.r){ b.x=W-b.r; b.vx=-Math.abs(b.vx); }
-    if (b.y<b.r+70){ b.y=b.r+70; b.vy=Math.abs(b.vy); }
+    if (b.x<b.r){ b.x=b.r; b.vx=Math.abs(b.vx)*0.7; }
+    if (b.x>W-b.r){ b.x=W-b.r; b.vx=-Math.abs(b.vx)*0.7; }
+    if (b.y<b.r+70){ b.y=b.r+70; b.vy=Math.abs(b.vy)*tuning.restitution; }
     if (b.def.tags.behavior==='boomerang' && !b.returning && b.y>H-60) b.returning=true;
     if (b.returning){
       const tx=G.launcherX*W, ty=launcherY(), dx=tx-b.x, dy=ty-b.y, d=Math.hypot(dx,dy)||1;
-      b.vx += dx/d*900*dt; b.vy += dy/d*900*dt;
+      b.vx += dx/d*1150*dt; b.vy += dy/d*1150*dt;
       if (d<26) b.life=0;
     }
     if (b.y > H-8){
@@ -540,7 +544,7 @@ function update(dt){
         gl.hp--; burst(gl.x,gl.y,'shield',10);
         if (gl.hp<=0){ gl.dead=true;
           if (G.boss){ G.boss.vulnUntil = G.t+7; banner('captcha cracked: boss vulnerable 7s'); } }
-        if (b.def.tags.behavior==='bounce'){ b.vy=-Math.abs(b.vy); }
+        if (b.def.tags.behavior==='bounce'){ b.vy=-Math.abs(b.vy)*tuning.restitution; }
       }
     }
     for (const en of G.enemies){
@@ -558,8 +562,10 @@ function update(dt){
         if (def.tags.effect==='root-slow'){ en.slow=def.slowTime*S.rootMul; en.slowPct=Math.max(en.slowPct, clamp(def.slowPct*S.rootMul,0,0.85)); }
         if (def.tags.effect==='armor') G.armor = clamp(G.armor + def.armorPerHit, 0, S.armorCap);
         if (def.tags.behavior==='bounce'){
+          // low restitution: deflect and keep falling, rarely back up
           const nx=(b.x-en.x)/(d||1), ny=(b.y-en.y)/(d||1), s2=Math.hypot(b.vx,b.vy);
-          b.vx = nx*s2*0.92; b.vy = ny*s2*0.92 - 40;
+          b.vx = nx*s2*tuning.restitution;
+          b.vy = ny*s2*tuning.restitution + 60; // downward bias, pachinko-style
           b.hitsLeft--;
         }
         if (b.hitsLeft<=0){ b.life=0; break; }
@@ -659,6 +665,55 @@ function drawShape(shape,x,y,r,fill,stroke){
   if (stroke){ ctx.strokeStyle=stroke; ctx.lineWidth=2; ctx.stroke(); }
   if (shape==='ring' && stroke){ ctx.beginPath(); ctx.moveTo(x-r*0.7,y+r*0.7); ctx.lineTo(x+r*0.7,y-r*0.7);
     ctx.strokeStyle=stroke; ctx.stroke(); }
+}
+// cooldown indicators (oz playtest, Pachinko RPG style): each owned orb type
+// sits above the firewall/back wall in a circle that fills as its cooldown
+// progresses. shape + glyph + ring pattern, never color alone.
+function drawCooldowns(){
+  const ids = Object.keys(G.orbsOwned);
+  if (!ids.length) return;
+  const e = effStats();
+  const r = ids.length<=5 ? 16 : ids.length<=7 ? 14 : 12;
+  const gap = r*2 + 7;
+  const totalW = ids.length*gap - 7;
+  const startX = W/2 - totalW/2 + r;
+  const cy = firewallY() - r - 7; // shelf just above the back wall
+  ids.forEach((id,i)=>{
+    const def = findDef(id), el = def.tags.element, col = elColor(el);
+    const cx = startX + i*gap;
+    const cdTotal = Math.max(0.05, def.cooldown * e.cdMul);
+    const remaining = clamp(G.orbTimers[id]||0, 0, cdTotal);
+    const frac = 1 - remaining/cdTotal;
+    const offline = G.offlineOrb===id && G.t<G.offlineUntil;
+    // backing disc so it reads over the field/launcher
+    ctx.beginPath(); ctx.arc(cx,cy,r+3,0,7);
+    ctx.fillStyle='rgba(10,14,20,0.82)'; ctx.fill();
+    // empty ring: dashed pattern (the unfilled portion reads by pattern)
+    ctx.beginPath(); ctx.arc(cx,cy,r,0,7);
+    ctx.strokeStyle='rgba(215,227,244,0.35)'; ctx.lineWidth=3.5;
+    ctx.setLineDash([3,4]); ctx.stroke(); ctx.setLineDash([]);
+    // filled arc: solid, clockwise from top
+    if (frac>0.01){
+      ctx.beginPath(); ctx.arc(cx,cy,r,-Math.PI/2,-Math.PI/2+frac*Math.PI*2);
+      ctx.strokeStyle=col; ctx.lineWidth=3.5; ctx.stroke();
+    }
+    // orb identity: element shape + glyph inside
+    drawShape(ELEMENTS[el].shape, cx, cy, r*0.52, col, '#0a0e14');
+    ctx.fillStyle='#0a0e14'; ctx.font=`bold ${Math.round(r*0.72)}px monospace`; ctx.textAlign='center';
+    ctx.fillText(ELEMENTS[el].glyph, cx, cy+r*0.27);
+    // level pips under the disc
+    const lvl = G.orbsOwned[id];
+    ctx.fillStyle='#d7e3f4'; ctx.font='8px monospace';
+    ctx.fillText('▮'.repeat(Math.min(lvl,5)), cx, cy+r+11);
+    if (offline){ // curse: crossed out, not just recolored
+      ctx.strokeStyle='#ff7a59'; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.moveTo(cx-r,cy-r); ctx.lineTo(cx+r,cy+r);
+      ctx.moveTo(cx+r,cy-r); ctx.lineTo(cx-r,cy+r); ctx.stroke();
+    } else if (frac>=0.99){ // ready tick
+      ctx.fillStyle='#ffd24d'; ctx.font=`bold ${Math.round(r*0.8)}px monospace`;
+      ctx.fillText('✓', cx+r*0.75, cy-r*0.55);
+    }
+  });
 }
 function render(){
   ctx.fillStyle = '#0a0e14'; ctx.fillRect(0,0,W,H);
@@ -792,6 +847,7 @@ function render(){
   }
   if (S.daemon){ const a=G.t*0.7, dx=W/2+Math.cos(a)*W*0.32, dy=H*0.42+Math.sin(a)*70;
     drawShape('ring', dx, dy, 13, elColor('void'), '#0a0e14'); }
+  drawCooldowns();
   // anomalous glitch tear
   if (G.picks.some(p=>findDef(p.id)?.rarity==='anomalous') && !settings.reduced){
     ctx.fillStyle='rgba(255,122,89,0.12)';
@@ -1016,13 +1072,17 @@ $('set-textsize').onchange = e=>{ settings.textsize=+e.target.value; applySettin
 function renderTuning(){
   const labels = { orbSpeed:'orb speed ×', orbDamage:'orb damage ×', enemyHp:'enemy hp ×',
     enemySpeed:'enemy speed ×', spawnRate:'spawn rate ×', firewallHp:'firewall hp (next run)',
-    xpRate:'xp rate ×', rarityLuck:'bonus luck' };
-  $('tuning-body').innerHTML = Object.keys(TUNING_DEFAULTS).map(k=>`
+    xpRate:'xp rate ×', rarityLuck:'bonus luck',
+    gravity:'gravity px/s²', restitution:'bounce restitution' };
+  const ranges = { firewallHp:[60,300,10], rarityLuck:[0,20,1],
+    gravity:[100,1200,10], restitution:[0.05,1,0.05] };
+  $('tuning-body').innerHTML = Object.keys(TUNING_DEFAULTS).map(k=>{
+    const [min,max,step] = ranges[k] || [0.3,2.5,0.05];
+    return `
     <label>${labels[k]} <span class="tval" id="tv-${k}">${tuning[k]}</span>
-      <input type="range" id="t-${k}" min="${k==='firewallHp'?60:k==='rarityLuck'?0:0.3}"
-        max="${k==='firewallHp'?300:k==='rarityLuck'?20:2.5}" step="${k==='firewallHp'?10:k==='rarityLuck'?1:0.05}"
+      <input type="range" id="t-${k}" min="${min}" max="${max}" step="${step}"
         value="${tuning[k]}">
-    </label>`).join('');
+    </label>`; }).join('');
   for (const k of Object.keys(TUNING_DEFAULTS))
     $('t-'+k).oninput = e=>{ tuning[k]=+e.target.value; $('tv-'+k).textContent=tuning[k]; store.set('tuning',tuning); };
 }

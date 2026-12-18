@@ -249,3 +249,14 @@ not yet in v1, candidates for the combinatorial explosion:
 - **napalm pools**: fire blasts leave burning pools for 2s. ground-effect zones; pairs with root-slow (enemies held in pools).
 - **sprout split**: orb splits in two on every hit (behavior:splitter, unimplemented as orb; enemy fork() splits). wood family candidate.
 - **fireburst**: exploding fire orb, drops faster per rank. bomb behavior candidate for pyro.
+
+## 13. playtest feedback round 1 (oz, 2026-12-18)
+
+from Pachinko RPG comparison, applied to preview:
+
+- **cooldown indicators**: each owned orb type sits above the firewall/back wall in a circle that fills clockwise as its cooldown progresses. element shape + glyph inside, dashed empty ring vs solid filled arc, level pips below, ✓ when ready, ✕ when cursed offline. nothing by color alone. discs shrink as loadout grows (r16 → r14 → r12; full 9-orb shelf fits phone width).
+- **enemies come in more quickly**: spawn interval 1.15→0.82s base (floor 0.32→0.24s), pulse extras earlier (45s/110s/185s). compensated so session length holds: enemy hp ramp 1+t/55 → 1+t/70, xp curve 6+4.2·lv → 6+3.6·lv. sim median 146s → 151s, inside the 3–5 min lab target's lower half.
+- **balls less bouncy, more pachinko**: gravity 260 → 620 px/s², bounce restitution 0.92 → 0.45 with downward bias, wall bounce damped. balls tend to the bottom and rarely come back up (sim upward-velocity samples 34% → 8%). boomerang return exempt from gravity, homing strengthened 900 → 1150, still pierces both ways.
+- tuning panel now exposes gravity, restitution, and spawn rate as reportable numbers.
+
+backlog capture (not designed, not built): **pinball variant as new game+** — oz, 2026-12-18: pachinko roguelite is overdone; after the mega-boss universe-collapse → simulation reboot, ng+ could be "a whole new world": a pinball-based variant of sigsegv (flippers, ramps, bumpers as enemies?). someday, post-reboot.
