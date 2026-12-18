@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e14">
+<title>sigsegv — hold the firewall</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="game" aria-label="sigsegv game field"></canvas>
+
+  <div id="hud" class="hidden">
+    <div id="hud-top">
+      <div id="hud-left">
+        <div id="timer">0:00</div>
+        <div id="phase">boot</div>
+      </div>
+      <div id="hud-mid">
+        <div id="xpbar" title="xp"><div id="xpfill"></div><span id="xplabel">lv 1</span></div>
+        <div id="fwbar" title="firewall"><div id="armorfill"></div><div id="fwfill"></div><span id="fwlabel">firewall</span></div>
+      </div>
+      <div id="hud-right">
+        <button id="btn-pause" aria-label="pause">❚❚</button>
+        <button id="btn-tune" aria-label="tuning panel">⚙</button>
+      </div>
+    </div>
+    <div id="hud-sub">
+      <span id="kills">kills 0</span>
+      <span id="families" class="hidden"></span>
+      <span id="curses"></span>
+      <span id="setbonus"></span>
+    </div>
+    <div id="banner" class="hidden"></div>
+    <button id="btn-supernova" class="hidden">🜂 supernova armed — fire it</button>
+    <div id="loadout"></div>
+  </div>
+
+  <section id="screen-start" class="screen">
+    <h1>sigsegv</h1>
+    <p class="tag">hold the firewall. the horde is invalid memory access.</p>
+    <p class="how">drag anywhere to steer the launcher. it auto-fires. orbs bounce off the horde — there are no pegs, the horde is the pegs. level up, pick 1 of 3, don't let them chew through the firewall.</p>
+    <button id="btn-start" class="big">▶ start run</button>
+    <button id="btn-resume" class="big hidden">↻ resume run</button>
+    <div class="row">
+      <button id="btn-codex">codex</button>
+      <button id="btn-settings">accessibility</button>
+    </div>
+    <p id="best" class="dim"></p>
+    <p class="dim small">v1 lab build · 3–5 minute runs · works offline once loaded</p>
+  </section>
+
+  <section id="screen-levelup" class="screen hidden">
+    <h2 id="levelup-title">level up — pick 1</h2>
+    <div id="cards"></div>
+    <div class="row">
+      <button id="btn-reroll">↻ reroll</button>
+      <button id="btn-skip">skip → repair firewall</button>
+    </div>
+  </section>
+
+  <section id="screen-pause" class="screen hidden">
+    <h2>paused</h2>
+    <p class="dim" id="pause-stats"></p>
+    <button id="btn-unpause" class="big">▶ resume</button>
+    <div class="row">
+      <button id="btn-pause-settings">accessibility</button>
+      <button id="btn-quit">abandon run</button>
+    </div>
+  </section>
+
+  <section id="screen-end" class="screen hidden">
+    <h2 id="end-title">segmentation fault (core dumped)</h2>
+    <pre id="crashdump"></pre>
+    <button id="btn-again" class="big">▶ run it again</button>
+    <div class="row">
+      <button id="btn-end-codex">codex</button>
+      <button id="btn-end-home">home</button>
+    </div>
+  </section>
+
+  <section id="screen-codex" class="screen hidden scroll">
+    <h2>codex</h2>
+    <div id="codex-body"></div>
+    <button class="big btn-back">← back</button>
+  </section>
+
+  <section id="screen-settings" class="screen hidden scroll">
+    <h2>accessibility</h2>
+    <label>colorblind palette
+      <select id="set-palette">
+        <option value="protanomaly">protanomaly (default-safe)</option>
+        <option value="protanopia">protanopia</option>
+        <option value="deuteranomaly">deuteranomaly</option>
+        <option value="deuteranopia">deuteranopia</option>
+        <option value="tritanomaly">tritanomaly</option>
+        <option value="tritanopia">tritanopia</option>
+        <option value="achromatopsia">achromatopsia (grayscale)</option>
+        <option value="standard">standard</option>
+      </select>
+    </label>
+    <div id="palette-preview" aria-hidden="true"></div>
+    <label>palette strength <span id="set-strength-val">100%</span>
+      <input type="range" id="set-strength" min="0" max="100" value="100">
+    </label>
+    <label class="check"><input type="checkbox" id="set-reduced"> reduce motion / glitch</label>
+    <label class="check"><input type="checkbox" id="set-shake" checked> screen shake</label>
+    <label class="check"><input type="checkbox" id="set-dmgnum" checked> damage numbers</label>
+    <label>particle density
+      <select id="set-particles">
+        <option value="0">off</option>
+        <option value="0.5">low</option>
+        <option value="1" selected>full</option>
+      </select>
+    </label>
+    <label>card text size
+      <select id="set-textsize">
+        <option value="1">normal</option>
+        <option value="1.25">large</option>
+        <option value="1.5">extra large</option>
+      </select>
+    </label>
+    <p class="dim small">nothing in sigsegv is depicted by color alone: elements have shapes + glyphs, rarity has pips + border patterns, affinity has badges. palette changes rendering only, never power.</p>
+    <button class="big btn-back">← back</button>
+  </section>
+
+  <section id="screen-tuning" class="screen hidden scroll">
+    <h2>tuning panel</h2>
+    <div id="tuning-body"></div>
+    <div class="row">
+      <button id="btn-tuning-copy">copy values</button>
+      <button id="btn-tuning-reset">reset</button>
+    </div>
+    <button class="big btn-back">← back</button>
+  </section>
+
+  <div id="devpill">under development</div>
+</div>
+<script src="data.js"></script>
+<script src="game.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+</script>
+</body>
+</html>
