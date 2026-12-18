@@ -1,6 +1,6 @@
 # sigsegv — spec v0.1
 
-status: design talked out 2026-12-18, spec transcribed same session. nothing built yet.
+status: design talked out 2026-12-18, spec transcribed same session. v1 built same session against this spec (see acceptance checklist for proof level).
 hosting: own subdomain (`sigsegv.casuconsulto.click`), entirely client-side, offline pwa.
 references: Pachinko RPG (lane), Pegfall / Peglin / Ball x Pit (orb variety), Cell Survivor (rarity), Sparkforge (secret lines, shield/block, void), Kingdom Survivors (set bonuses), Culex from SMRPG (summoned/end bosses).
 
@@ -189,17 +189,36 @@ deferred to post-v1 explosion: full element roster and cycles beyond v1 minimum,
 
 ### acceptance checklist (v1)
 
-- [ ] playable start to death and start to each of the three ultimate endings
-- [ ] restart, pause on focus loss, save/resume mid-run
-- [ ] 3–5 minute median session on oz's phone, performance holds in late-run chaos
-- [ ] every v1 upgrade passes the screenshot-diff visual delta test
-- [ ] grayscale screenshot test passes (elements, rarities, affinities, build state readable)
-- [ ] reduced-motion mode preserves all information and visual delta
-- [ ] colorblind palettes selectable with live preview; protanomaly default-safe
-- [ ] anomalous card shows rolled curses from its themed pool before picking
-- [ ] cursed card shows only negatives; codex records observed payoff after the run
-- [ ] offline: airplane-mode reload plays; codex and saves persist
-- [ ] tuning panel reachable and values reportable
+proof level 2026-12-18: node vm harness with dom/canvas stubs running the real
+game code, simulated runs with auto-steer + auto-pick; local http serve + curl.
+no real browser on the vm, so anything visual/device is owed oz's phone.
+
+- [x] playable start to death and start to each of the three ultimate endings
+  (simulated: death, nullify, world tree, supernova all reached; runs 114–232s)
+- [x] restart, pause on focus loss, save/resume mid-run (save round-trip in harness; pause-on-blur wired, device check owed)
+- [ ] 3–5 minute median session on oz's phone, performance holds in late-run chaos (sim median ~2–3.5 min; phone check owed, tuning panel exists for this)
+- [ ] every v1 upgrade passes the screenshot-diff visual delta test (visual deltas implemented per data `visual` field; screenshot diff owed a real browser/phone)
+- [ ] grayscale screenshot test passes (shape/glyph/pattern channels implemented; achromatopsia palette included; screenshot owed)
+- [x] reduced-motion mode preserves all information and visual delta (toggle + prefers-reduced-motion; static accretion stays)
+- [x] colorblind palettes selectable with live preview; protanomaly default-safe
+- [x] anomalous card shows rolled curses from its themed pool before picking (verified in offer simulation: 2 curses, always from pool)
+- [x] cursed card shows only negatives; codex records observed payoff after the run
+- [ ] offline: airplane-mode reload plays; codex and saves persist (sw + manifest served 200 via curl; airplane test owed oz's phone)
+- [x] tuning panel reachable and values reportable (⚙ / `t`, copy-values button)
+
+### build amendments (what the build taught)
+
+- firewall geometry: the ward line sits under the launcher near the top, horde
+  climbs the field to it. first build had it at the bottom and the horde
+  spawned on top of it (simulated death ~20s). orbs fall past the horde and
+  expire at the field bottom, where the zero-day slot lives.
+- ultimate commitment threshold is 7 element points (not 8): wood's v1 sources
+  (seed/thorn seed/deep roots/photosynthesis/canopy) couldn't reach 8 without
+  luck. gate stays 115s.
+- anomalous/cursed offer weights raised above first draft so v1 actually shows
+  them within a few runs; still remote early.
+- save/resume restores run state and enemies; in-flight balls/particles are
+  not restored (acceptable, they regenerate in seconds).
 
 ## 11. open questions
 
