@@ -1,0 +1,214 @@
+# sigsegv — spec v0.1
+
+status: design talked out 2026-12-18, spec transcribed same session. nothing built yet.
+hosting: own subdomain (`sigsegv.casuconsulto.click`), entirely client-side, offline pwa.
+references: Pachinko RPG (lane), Pegfall / Peglin / Ball x Pit (orb variety), Cell Survivor (rarity), Sparkforge (secret lines, shield/block, void), Kingdom Survivors (set bonuses), Culex from SMRPG (summoned/end bosses).
+
+## 1. core loop
+
+- portrait, phone-first browser game. desktop scales, same game.
+- launcher at top, horde spawns at bottom and advances up toward the firewall line.
+- **steer the launcher, auto-fire stream.** relative drag anywhere (thumb stays low), mouse move / arrows / a+d on desktop.
+- **there are no pegs.** the advancing horde is conceptually the pegs.
+- orbs are a loadout: each orb type fires on its own cooldown; the stream is the sum of timers.
+- contact is per-orb; **bounce is default.** exceptions: pierce, ghost, boomerang return, splitter, magnet, bomb, etc.
+- **barricade/firewall with hp.** enemies pile up at the line and chew it. firewall hp 0 = run ends, `segmentation fault (core dumped)`, exit code 139, crash dump score screen.
+- continuous pressure: enemies stream in with escalating pulses and elites. kills fill an xp meter directly (no gem chasing). level-up pauses for pick-1-of-3, with reroll and skip-to-heal.
+- pachinko slots appear as occasional timed **zero-day jackpot windows**: lit slot(s) at the bottom for a few seconds, orbs reaching through feed a meter, payout (ball shower / firewall repair / freeze).
+- start with **pebble only, earn every slot.** orb and passive slot caps rise within a run as it goes longer.
+- ball lifetime / hit cap and per ball-enemy contact cooldown, so nothing rests and melts a lane forever.
+
+### balance philosophy (oz, 2026-12-18)
+
+- imbalance is a feature. sometimes playing an imbalanced run is awesome.
+- continuous pressure increasing over time means imbalance often becomes balanced as the horde catches up.
+- design goal: it should always be possible to be one step ahead of the horde if decisions were good. not guaranteed for every build.
+- no invisible rubber-banding. the horde catches up compositionally (faster/armored types, affinity clusters the build is weak against, elites with affixes), never by secret dps scaling.
+- more broken = later game, with remote chances of later-phase passives appearing early.
+
+### run length
+
+- full game: median run 20+ minutes, phases, save/resume.
+- **v1: compressed 3–5 minute sessions** so the shape can be iterated rapidly, then expanded. phases, slot cap, family cap, and ultimate conditions all run on the compressed clock in v1.
+
+## 2. tags first
+
+taxonomy of tags is the foundation. everything (orbs, passives, enemies, ultimates) is described in tags; systems read tags, content is data.
+
+tag types:
+
+- **element** — see §3.
+- **behavior** — bounce, pierce, ghost, boomerang, splitter, magnet, chain, aoe, summon, aura, projectile.
+- **effect** — burn, chill, freeze, shock, venom stacks, knockback, execute, repair, slow, **vampire** (effect tag any element can carry: poison drains over time, vampire transfers what is drained).
+- **trigger** — on-hit, on-kill, on-crit, on-expire, on-breach, periodic, on-level.
+- **scaling** — damage, cooldown, crit, luck, xp, firewall, size, speed, defense.
+- **defense** — shield/overshield, block, armor, repair, thorns/retribution, reflect, fortify.
+- **flavor** — hacker, esoterica, geometry, absurd. authored pair synergies and codex flavor.
+- **rarity** — common, uncommon, rare, epic, legendary, mythic, anomalous, cursed, ultimate. also a tag, so offers, pity, and luck read the same field.
+- **family** — one curated family tag per orb/passive, plus descriptive tags. family counts toward the hidden family cap and threshold synergies; descriptive tags feed authored pairs and conditional passives.
+
+**hidden family cap:** everything is available at minute 0, but once the build touches the cap number of families, offers only come from families already in the build. early picks roll the run's identity. cap expands through the run at a slower pace. secret lines are exempt (run-rolled separately). generic stat passives are family-less and always offerable. family pips appear after touching two families so the rule is discoverable, not rigged-feeling.
+
+**playstyle mechanics are upgrade-gated, never baseline.** stillness (defense rising while standing still, defense converting to attack, thorns) only matters when speccing into shield/block upgrades that enable it. same for curse-stacking and secret lines. base game stays steer-and-auto-fire simple.
+
+## 3. elements and affinities
+
+full roster: fire 🜂, water 🜄, earth 🜃, air 🜁 (alchemical symbols), frost (water in a crystal hexagon: chill/freeze), wood 木, metal 金 (wuxing), lightning (chain/shock), poison (venom stacks, armor bypass), chaos (eight-point star, random rolls), void ∅ (deletion, silence, anti-status), shield (armor economy), neutral baseline.
+
+affinities follow cycles, not a flat chart:
+
+- **wuxing overcoming** (bonus damage): wood parts earth, earth dams water, water extinguishes fire, fire melts metal, metal chops wood.
+- **wuxing generating** (synergy/status amplification): wood feeds fire, fire creates earth, earth bears metal, metal enriches water, water nourishes wood. generating-pair set points may count extra.
+- **alchemical oppositions** fire↔water, earth↔air: mutual bonus damage.
+- frost inherits water's cycle position. lightning is air's violent child (beats water/metal, loses to earth). poison is wood/water decay (bypasses armor, weak to fire and void). chaos rolls its cycle position per hit. void sits outside the wheel: nullifies statuses, partial armor ignore, resisted by shield. shield resists everything moderately.
+- same element resists itself, **never immune** — the player cannot choose which orb fires when.
+- attunement: speccing into an element changes damage taken from enemy affinities by the same wheel.
+
+### armor economy (shield/block)
+
+- firewall has hp; player builds **armor** that enemies must deplete first.
+- certain damage bypasses armor: poison always, void partially.
+- shield orbs grant flat armor per fire and do little/no damage, or grant vampiric armor based on kills.
+- shield enemies are super resistant to everything but deal less damage: time/lane blockers answered by poison/void.
+- defense converts: e.g. `fortress theorem` adds a percentage of defense to damage. thorns/retribution returns damage to attackers at the line.
+
+## 4. orbs, passives, synergies, set bonuses
+
+- go wide: 12+ orb types in the full game. v1 ships the minimum set that proves each tag type (see §9).
+- passives live in their own slots; duplicates level them. stat boosts can be global or by tag.
+- stats beyond damage/cooldown: crit chance/damage, orb size, orb speed, lifetime/hit cap, status potency/duration, chain count, explosion radius, knockback, xp gain, firewall max hp/repair, defense, **luck**.
+- **synergies: tag thresholds plus a few authored pair synergies.**
+- **set bonuses** (Kingdom Survivors, expanded): stacking enough upgrades of an element/attack type unlocks a hidden bonus. points-based (rarity and level weight contributions), hidden until first unlocked then codex-recorded, evolved tiers when stacking past threshold, diversity sets (master-of-none style) for rainbow builds. thresholds land mid-run, not at the end. attunement points and set-bonus points may be the same number.
+
+## 5. rarity, luck, pity
+
+- rarity applies to orbs, passives, and enemy affixes.
+- offer weights drift toward rarer classes as the run progresses; remote early chances of late-phase passives always exist.
+- **luck is a boostable stat**: multiplies rare+ offer weights with diminishing returns; also touches crit, zero-day payouts, elite drop quality.
+- **soft pity for epic and above:** every pick without epic+ quietly raises epic+ weights until one lands, then resets.
+- enemy affix rarity = danger/reward. mythic-affix elite is a named event with a guaranteed high-rarity reward.
+
+### anomalous (above mythic)
+
+- truly game-breaking passives, carrying curses. one curse for strong, two for stupid, three for extreme. curses stack and show as icons.
+- **curse attachment (oz, 2026-12-18): rolled randomly each offer and shown on the card, drawn from a themed pool specific to that card/branch.** different anomalous branches have different curse pools; a given branch always picks from the same pool. themed curses: the price rhymes with the power, but the exact price is a roll you read before deciding.
+- anomalous can break other caps (cursed level cap, family cap).
+
+### cursed (beside anomalous, not above)
+
+- card visibly lists **only negative traits**; secret positive boosts stack and compound into massively powerful effects over time.
+- negatives are exact and honest; the secret upside is guaranteed to overtake if you survive and stack.
+- **must be leveled to maximum power:** each level makes the price steeper and the payoff more insane. cap level 5; anomalous can break the cap (overflow levels extrapolate both curves).
+- duplicate offers level an owned cursed passive; offer system weights owned cursed passives up after first take.
+- codex records observed payoff per level across runs. knowledge is meta-progression.
+
+### secret lines
+
+- Sparkforge PANDA mold: description just `???`, discernible only through experimentation. early tiers spawn small helpers, final tier is a brief giant-transformation demolition.
+- **only secret lines are run-rolled** (~5 available per run); everything else is always available subject to the family cap.
+
+## 6. enemies, elites, bosses
+
+- **enemy = base type × elemental affinity × affixes.** base types include shambler, runner, brute, spitter, splitter, shielder. affixes include armored, swift, explosive, vampiric, cloaked, regenerating, thorned.
+- affinity mix shifts over the run to ask the build different questions.
+- phases shift composition every phase boundary, announced in-world (`warning: corruption spreading`).
+
+boss taxonomy:
+
+- **elites** — named rootkits, scaled base + affix stacks + health bar, pressure punctuation, high-rarity rewards.
+- **phase bosses** — bespoke mechanics at phase transitions, build checks with chapters.
+- **end bosses** — different ones as planned end states, reached through specific build paths, each its own codex ending.
+- **summoned bosses** — some ultimates summon something stronger than the player can beat: a guaranteed loss that doesn't look like one (Culex). health bar moves, phases change, hope is maintained, the math was never there. codex records it honestly after.
+- **mega boss** — at ~30 minutes with no endgame state reached, it arrives. nearly invincible, designed to end the run, beatable only by a smart build played well. killing it unlocks the **final ultimate**: universe collapse → simulation reboot → new game+ mode (to be figured out some day). anti-stall mechanism and ultimate trophy in one entity.
+
+## 7. ultimates
+
+- ultimate class sits above anomalous. a taxonomy of endings, discovered one at a time, codex as trophy case — fatalities, not power-ups.
+- **hard gate:** can never be rolled before its phase. no remote chance, no luck shortcut. ultimates are endings you earn through deep commitment (high set-bonus points, evolved set bonus, phase threshold, specific conditions).
+- niche/exotic ultimates come from combinations: element pairs, element+family, tag thresholds, diversity, secret lines. replayability is discovering all of them.
+- taking/triggering an ultimate ends the run as a bespoke ending, not a death. crash dump and codex record the ending; score gets a win-state treatment.
+
+trigger types (part of each ultimate's identity):
+
+- **chosen** — appears as a card when conditions are met; taking it ends the run by decision. `nullify`.
+- **inevitable** — builds progressively with mounting visual pressure, fires automatically when conditions complete. `world tree`.
+- **armed** — conditions arm it, a button appears, player fires it when they choose; every second after arming is a greed decision. `supernova`.
+
+ending sequences run on one parameterized renderer (field transformation, palette shift, particle behavior, glyph rain, camera move, final text) driven by the ultimate's tags, with hand-tuned hero endings where it matters. forty ultimates = forty data rows once the shape is proved.
+
+## 8. visuals and accessibility
+
+theme: **glitch horde climbing a firewall, undertones of esoterica, hacker culture, geometry/math, absurdism/meme culture.** graph-paper grid, scanlines, halftone, summoning ring around the launcher, firewall as sigil ward, enemies as corrupted geometry dissolving into glyph noise. meme layer stays undertone; no dated meme images.
+
+**no invisible power (oz, 2026-12-18):** every upgrade must materially change rendering. if a passive can't answer "what does the player see change," it doesn't ship.
+
+tag → render channels:
+
+- element → color, particle type, trail shape
+- behavior → motion signature
+- family → motif geometry
+- rarity → border/glow/card glitch, plus pips/border patterns
+- level → intensity; cursed cracks and palette shift; stillness roots
+- stats → luck sparkle, defense firewall thickness/plating, cooldown motion blur
+
+a build screenshot should read run state without a menu. **late-game chaos is the payoff; let it melt.** performance caps on entities/particles are the only ceiling.
+
+accessibility (spec requirements, not options):
+
+- **nothing by color alone, always on.** oz is color blind (protanomaly). elements are shape+icon+pattern; rarity is pips/border patterns; affinity is glyph badges and chevrons, never red/green; bars are segmented with icons/counts; statuses have particle shapes.
+- selectable colorblind filters/palettes: protanomaly/protanopia, deuteranomaly/deuteranopia, tritanomaly/tritanopia, achromatopsia, with live preview strip and strength slider. protanomaly palette pushes reds brighter toward orange/magenta; nothing important lives in the red-green axis alone.
+- **grayscale screenshot test:** elements, rarities, affinities, and build state must remain readable with color removed entirely.
+- respect `prefers-reduced-motion`; in-game toggles for reduce motion/glitch/flash, screen shake off, particle density. reduced mode keeps the visual delta through static accretion (plating, sigils, roots, glyphs, thicker lines, silhouettes). no information by motion alone.
+- no full-screen strobing ever; flash floor is not a toggle.
+- relative drag one thumb, keyboard on desktop, pause on tab blur, generous tap targets, scalable card text, damage numbers toggle, readable codex.
+- accessibility changes the rendering channel, never power or information.
+
+## 9. v1 scope — prove the shape, then explode
+
+v1 is the lab version: minimum required for each tag type to have a working thing, specified well, then combinatorial explosion based on what was learned.
+
+- **3–5 minute runs**, all clocks compressed.
+- **three ultimates, one per trigger type, defined super clearly:**
+  - `nullify` (void, chosen) — the card, the decision, the level swallowed including you, single ∅, `process exited with code 0`.
+  - `world tree` (wood, inevitable) — roots creep up the field all run; firewall becomes trunk, horde becomes forest, `root access granted`.
+  - `supernova` (fire, armed) — arms, button appears, launcher becomes a star when fired, `thermal shutdown`.
+- **minimum tag set, every type represented:** elements fire / wood / void / shield / poison (+ neutral pebble), behaviors bounce / pierce / boomerang, effects burn / root-slow / vampire, triggers on-hit / on-kill / periodic, scaling damage / cooldown / luck / defense, defense shield / block / thorns, rarities common→mythic plus one anomalous (themed curse pool) and one cursed, a few families, one secret line shape.
+- **elites plus one phase boss**, defined super clearly. end bosses, summoned bosses, mega boss specified as data shapes, deferred.
+- set bonuses: one element set + one diversity set, points-based, hidden until unlocked.
+- codex: endings, set bonuses, cursed observations, secret line. local storage only.
+- offline pwa from day one: service worker caches the shell, installable, playable in airplane mode. save/resume run + codex in local storage. no server, no accounts.
+
+deferred to post-v1 explosion: full element roster and cycles beyond v1 minimum, forty ultimates, full orb/passive pools, end/summoned/mega bosses, new game+, meta progression beyond codex knowledge (variety unlocks, not raw power — undecided).
+
+## 10. anti-iteration process
+
+- this spec + acceptance checklist before code. build against the spec; amend the spec as the build teaches.
+- orbs, enemies, passives, synergies, set bonuses, ultimates, bosses are **data definitions**. adding/retuning content must not require new systems.
+- hidden tuning panel (gravity, cooldowns, damage, enemy hp/speed, rarity weights, phase timing) so feel tweaks are reported as numbers.
+- architecture leaves room for fusion/evolution, floors/paths, meta variety unlocks without painting into a corner.
+
+### acceptance checklist (v1)
+
+- [ ] playable start to death and start to each of the three ultimate endings
+- [ ] restart, pause on focus loss, save/resume mid-run
+- [ ] 3–5 minute median session on oz's phone, performance holds in late-run chaos
+- [ ] every v1 upgrade passes the screenshot-diff visual delta test
+- [ ] grayscale screenshot test passes (elements, rarities, affinities, build state readable)
+- [ ] reduced-motion mode preserves all information and visual delta
+- [ ] colorblind palettes selectable with live preview; protanomaly default-safe
+- [ ] anomalous card shows rolled curses from its themed pool before picking
+- [ ] cursed card shows only negatives; codex records observed payoff after the run
+- [ ] offline: airplane-mode reload plays; codex and saves persist
+- [ ] tuning panel reachable and values reportable
+
+## 11. open questions
+
+- family list finalization after shield/block and expanded elements; family cap size and expansion schedule exact numbers (tuning).
+- offer rules detail: category weighting, reroll cost/limits, skip-to-heal amount, duplicate handling at slot cap / max level.
+- orb/passive leveling model: authored level changes vs choices, max levels by rarity.
+- set bonus thresholds, active-set cap, automatic vs chosen, attunement math.
+- phase names/timing in full game; elite cadence; zero-day frequency/payouts.
+- secret lines: how many, themes, codex discovery rules.
+- meta progression between runs beyond codex knowledge.
+- new game+ shape (post mega boss).
+- exact tuning numbers are tuning-panel/playtest territory, not pre-balanced here.
