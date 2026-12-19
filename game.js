@@ -138,7 +138,7 @@ function newRun(resume){
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
     glyphs:[], ducks:[], shrapnel:[], ending:null, ended:false, paused:false, levelup:false });
-  replayReset(resume);
+  replayReset(resume); sessionLogReset();
   rebuildStats();
   return G;
 }
@@ -200,6 +200,7 @@ function replaySnapshot(){
 }
 // called every animation frame; cheap no-op between 10hz ticks
 function replayCapture(){
+  sessionLogTick();
   if (!RP || !G || G.paused || G.levelup || G.ended || G.ending) return;
   if (G.t - RP.lastInputT >= 0.2 &&
       (RP.lastInputX===null || Math.abs(G.launcherX-RP.lastInputX) > 0.002)){
@@ -329,6 +330,99 @@ function drawReplay(){
   }
   ctx.fillStyle='#8494ab'; ctx.font='13px monospace'; ctx.textAlign='left';
   ctx.fillText(`↺ ghost ${fmtTime(fr.t)} · lv ${fr.level} · kills ${fr.kills} · ⬡ ${fr.fw}/${fr.fwMax} · armor ${fr.armor}`, 10, 24);
+}
+
+
+// ---------- running session log (oz round 15, debugging) ----------
+// Structured whole-run event log from the code's perspective: offers shown,
+// picks, damage with source, bosses, zero-day, ultimates, periodic state
+// summaries. Bounded (cap + truncation counter), negligible perf (pushes
+// only). Export .json / .log / clipboard from pause + crashdump; the debug
+// bundle button packages this + the replay JSON together.
+const BUILD = 'sigsegv round 15 (session log)';
+let SL = null;
+function sessionLogReset(){
+  SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
+}
+function slog(type, data){
+  if (!SL) return;
+  SL.entries.push(Object.assign({ t:G?r3(G.t):0, type }, data||{}));
+  if (SL.entries.length>8000){
+    const drop = SL.entries.length-8000;
+    SL.entries.splice(0, drop); SL.truncated += drop;
+  }
+}
+function buildSummary(){
+  return { orbs:Object.assign({}, G.orbsOwned),
+    picks:G.picks.map(p=>`${p.id} lv${p.lvl}`),
+    sets:Object.keys(G.setsActive||{}), elements:elementPoints() };
+}
+function slogSummary(kind){
+  if (!G) return;
+  slog(kind||'summary', { level:G.level, kills:G.kills,
+    fw:Math.round(G.fw), fwMax:Math.round(G.fwMax), armor:Math.floor(G.armor),
+    enemies:G.enemies.length, build:buildSummary() });
+}
+// periodic summary + anti-stall phase marker, ticked from replayCapture
+function sessionLogTick(){
+  if (!SL || !G || G.paused || G.levelup || G.ended) return;
+  if (G.t>=480 && !SL.antiStallLogged){
+    SL.antiStallLogged = true;
+    slog('anti-stall-phase', { note:'horde adapts: pierce/suppress/strip affixes enter' });
+  }
+  if (G.t - SL.lastSummary >= 30){ SL.lastSummary = G.t; slogSummary('summary'); }
+}
+function sessionLogData(){
+  if (!SL) return null;
+  return { game:'sigsegv', logVersion:1, build:BUILD,
+    seed:RP?.seed||null, daily:RP?.daily||null,
+    startedAt:RP?.startedAt||null, exportedAt:new Date().toISOString(),
+    settings:Object.assign({}, settings), tuning:Object.assign({}, tuning),
+    truncatedEntries:SL.truncated,
+    note:SL.truncated?`oldest ${SL.truncated} entries dropped at 8000-entry cap`:'complete run log',
+    entries:SL.entries };
+}
+function sessionLogText(){
+  const d = sessionLogData(); if (!d) return '';
+  const lines = [`# sigsegv session log — ${d.build}`,
+    `# seed ${d.seed}${d.daily?' daily '+d.daily:''} started ${d.startedAt} exported ${d.exportedAt}`,
+    `# settings ${JSON.stringify(d.settings)}`,
+    d.truncatedEntries?`# WARNING truncated: ${d.note}`:'# complete run log'];
+  for (const e of d.entries){
+    const { t, type, ...rest } = e;
+    const detail = Object.entries(rest).map(([k,v])=>
+      `${k}=${typeof v==='object'?JSON.stringify(v):v}`).join(' ');
+    lines.push(`[${fmtTime(t)}] ${type}${detail?' '+detail:''}`);
+  }
+  return lines.join('\n')+'\n';
+}
+function downloadText(name, text, type){
+  const blob = new Blob([text], { type:type||'text/plain' });
+  const file = (typeof File!=='undefined') ? new File([blob], name, { type:blob.type }) : null;
+  if (file && navigator.canShare && navigator.canShare({ files:[file] })){
+    navigator.share({ files:[file], title:name }).catch(()=>{}); return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+}
+const logBaseName = () => `sigsegv-session-${RP?.seed||'run'}-${Math.round(G?.t||0)}s`;
+function downloadSessionLogJson(){ downloadText(logBaseName()+'.json', JSON.stringify(sessionLogData(), null, 1), 'application/json'); }
+function downloadSessionLogText(){ downloadText(logBaseName()+'.log', sessionLogText()); }
+function copySessionLog(){
+  const text = sessionLogText();
+  if (navigator.clipboard?.writeText){
+    navigator.clipboard.writeText(text).then(()=>banner('session log copied')).catch(()=>banner('copy failed — use .log download'));
+  } else banner('clipboard unavailable — use .log download');
+}
+// full debug bundle: replay ghost + session log in one JSON
+function downloadDebugBundle(){
+  const bundle = { game:'sigsegv', bundleVersion:1, build:BUILD,
+    exportedAt:new Date().toISOString(),
+    replay:replayExportData(), sessionLog:sessionLogData() };
+  downloadText(`sigsegv-debug-bundle-${RP?.seed||'run'}-${Math.round(G?.t||0)}s.json`,
+    JSON.stringify(bundle), 'application/json');
 }
 
 let S = baseStats();
@@ -558,8 +652,11 @@ function rollOffers(n){
   return offers;
 }
 function applyOffer(offer){
-  if (offer.ultimate){ replayEvent('ultimate-pick', { id:offer.ultimate.id }); startEnding(offer.ultimate); return; }
+  if (offer.ultimate){ replayEvent('ultimate-pick', { id:offer.ultimate.id });
+    slog('ultimate-pick', { id:offer.ultimate.id }); startEnding(offer.ultimate); return; }
   replayEvent('pick', { id:offer.def.id, curses:(offer.curses||[]).map(c=>c.id) });
+  slog('pick', { id:offer.def.id, kind:offer.def.kind, rarity:offer.def.rarity,
+    curses:(offer.curses||[]).map(c=>c.id) });
   const def = offer.def;
   if (def.kind === 'orb'){
     G.orbsOwned[def.id] = (G.orbsOwned[def.id]||0) + 1;
@@ -571,6 +668,8 @@ function applyOffer(offer){
   }
   rebuildStats();
   if (def.id==='plating') gainArmor(25); // one-time grant, not in apply
+  slog(def.kind==='orb'?'orb-level':'passive-level', { id:def.id,
+    lvl:def.kind==='orb'?G.orbsOwned[def.id]:G.picks.find(p=>p.id===def.id)?.lvl });
   checkSets(); saveRun();
 }
 function checkSets(){
@@ -587,6 +686,7 @@ function checkSets(){
     if (tier > (G.setsActive[set.id]||0)){
       G.setsActive[set.id] = tier;
       banner(`set bonus unlocked: ${set.name}${tier>=2?' (evolved)':''}`);
+      slog('set-unlock', { id:set.id, tier });
       codex.sets[set.id] = Math.max(codex.sets[set.id]||0, tier); store.set('codex',codex);
     }
   }
@@ -635,6 +735,7 @@ function spawnEnemy(force){
     addAffix(en); addAffix(en);
     if (t>=480) addAffix(en, 'stripper'); // ⌫ elites strip armor on impact
     banner(`elite: ${en.name}`);
+    slog('elite-spawn', { name:en.name, affinity:en.affinity, affixes:en.affixes.map(a=>a.id) });
   }
   G.enemies.push(en);
   return en;
@@ -670,6 +771,7 @@ function spawnBoss(def){
   G.boss = boss;
   G.enemies.push(boss);
   replayEvent('boss', { id:def.id, name:def.name });
+  slog('boss-spawn', { id:def.id, name:def.name, hp:Math.round(boss.hp), mega:!!def.mega });
   banner(`${def.mega?'mega-boss':'phase boss'}: ${def.name} — ${def.mechanic}`);
   sfx('boss');
   return boss;
@@ -817,8 +919,11 @@ function killEnemy(en, element){
           other.burnDps = Math.max(other.burnDps, 6*effStats().burnMul);
         }
   }
-  if (en.elite && !en.boss){ G.guaranteedRare = true; G.rerolls++; banner('elite down: rare+ guaranteed, +1 reroll'); }
+  if (en.elite && !en.boss){ slog('elite-kill', { name:en.name, affinity:en.affinity,
+      affixes:en.affixes.map(a=>a.id) });
+    G.guaranteedRare = true; G.rerolls++; banner('elite down: rare+ guaranteed, +1 reroll'); }
   if (en.boss){
+    slog('boss-kill', { id:en.def.id, name:en.name, mega:!!en.mega, kills:G.kills });
     banner(en.mega ? 'segfault prime killed — universe collapse recorded' : `${en.name} down`);
     G.guaranteedRare = true; G.rerolls+=2;
     if (en.mega){ codex.universeCollapse = (codex.universeCollapse||0)+1; store.set('codex',codex); }
@@ -829,7 +934,7 @@ function killEnemy(en, element){
 function gainXp(n){
   G.xp += n * S.xpMul * tuning.xpRate;
   while (G.xp >= G.xpNext){
-    G.xp -= G.xpNext; G.level++; replayEvent('levelup', { level:G.level });
+    G.xp -= G.xpNext; G.level++; replayEvent('levelup', { level:G.level }); slog('levelup', { level:G.level, kills:G.kills });
     if (S.ascendDmg){
       const dmg = S.ascendDmg * (S.ascendScale ? 1+G.level*0.15 : 1) * effStats().dmgMul;
       addText(G.launcherX*W, launcherY()-40, '✚ ascension', elColor('holy'), true);
@@ -857,10 +962,12 @@ function gainMul(){ return (G && G.t < (G.suppressUntil||0)) ? 1-(G.suppressMag|
 function gainFw(n){ if (n>0) G.fw = clamp(G.fw + n*gainMul(), 0, G.fwMax); }
 function gainArmor(n){ if (n>0) G.armor = clamp(G.armor + n*gainMul(), 0, S.armorCap); }
 function logDamage(glyph, amount, source){
-  if (!G || !(amount>0.05)) return;
+  if (!G || G.ended || !(amount>0.05)) return; // killing blow logs before endRun
   G.damageLog = G.damageLog || [];
   G.damageLog.push({ t:G.t, glyph, amount, source:source||'unknown' });
   replayEvent('damage', { glyph, amount:r3(amount), source:source||'unknown' });
+  slog('firewall-damage', { glyph, amount:r3(amount), source:source||'unknown',
+    fw:Math.round(G.fw), armor:Math.floor(G.armor) });
   if (G.damageLog.length>12) G.damageLog.splice(0, G.damageLog.length-12);
 }
 function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
@@ -934,12 +1041,14 @@ function declineOfferedUltimates(){
     const ult = offer.ultimate;
     const st = G.ultOffer[ult.id] = G.ultOffer[ult.id] || { declines:0, cooldownUntilLevel:0, armed:false };
     st.declines++;
+    slog('ultimate-decline', { id:ult.id, declines:st.declines });
     if (st.declines >= 2 && !st.armed){
       st.armed = true;
       const btn = $('btn-ultimate');
       btn.textContent = `${ult.glyph} ${ult.name} armed — fire it`;
       btn.classList.remove('hidden');
       banner(`${ult.glyph} ${ult.name} armed`);
+      slog('ultimate-armed', { id:ult.id, via:'second-decline' });
     } else {
       st.cooldownUntilLevel = G.level + 4;
     }
@@ -957,6 +1066,7 @@ function checkUltimates(dt){
       G.supernovaArmed = true;
       $('btn-supernova').classList.remove('hidden');
       banner('supernova armed');
+      slog('ultimate-armed', { id:ult.id, via:'points' });
     }
     // chosen (nullify) is injected into level-up offers by rollOffers
   }
@@ -964,6 +1074,7 @@ function checkUltimates(dt){
 const ENDING_DURATION = 4.8; // multi-second staged sequence, tap to skip after 0.8s
 function startEnding(ult){
   if (G.ending || G.ended) return;
+  slog('ultimate-fire', { id:ult.id, trigger:ult.trigger });
   sfx('ultimate');
   G.ending = { ult, t:0, seed:Math.random()*1000 };
   $('screen-levelup').classList.add('hidden'); G.levelup=false;
@@ -974,6 +1085,10 @@ function endRun(ult){
   if (G.ended) return; G.ended = true;
   replaySnapshot(); // final ghost frame, incl. the killing moment
   replayEvent('ending', { id:ult?ult.id:'segfault' });
+  slogSummary('final-summary');
+  slog('ending', { id:ult?ult.id:'segfault', level:G.level, kills:G.kills,
+    cause:ult?ult.name:((G.damageLog||[]).length
+      ? `${G.damageLog[G.damageLog.length-1].glyph} ${G.damageLog[G.damageLog.length-1].source}` : 'unknown') });
   if (origRandom){ Math.random = origRandom; origRandom = null; }
   store.del('save');
   codex.runs++;
@@ -1299,6 +1414,7 @@ function update(dt){
     zd.active -= dt;
     if (zd.active<=0){
       const payout = choice(['repair','freeze','shower','armor']);
+      slog('zero-day-payout', { payout, meter:zd.meter, scale:r3(zdScale) });
       if (payout==='repair'){ const amt=(18 + zd.meter*2)*zdScale; gainFw(amt);
         banner(`zero-day payout: firewall repaired (+${Math.round(amt)})`); }
       if (payout==='armor'){ const amt=(24 + zd.meter*3)*zdScale; gainArmor(amt);
@@ -1316,6 +1432,7 @@ function update(dt){
     zd.x = rand(0.2,0.8);
     zd.x2 = G.t>=480 ? rand(0.15,0.85) : null; // second slot past 8:00
     zd.meter = 0; banner(zd.x2?'zero-day windows: feed the lit slots':'zero-day window: feed the lit slot');
+    slog('zero-day-open', { x:r3(zd.x), x2:zd.x2?r3(zd.x2):null, duration:r3(zd.active) });
   }
   // explosive-affix shrapnel in flight to the firewall (visible source)
   if (G.shrapnel?.length){
@@ -2412,6 +2529,10 @@ function openLevelup(){
 }
 function renderOffers(offers){
   G.currentOffers = offers;
+  slog('offers', { level:G.level, rerolls:G.rerolls, options:offers.map(o=>o.ultimate
+    ? { ultimate:o.ultimate.id, trigger:o.ultimate.trigger }
+    : { id:o.def.id, rarity:o.def.rarity, kind:o.def.kind,
+        curses:(o.curses||[]).map(c=>c.id) }) });
   const box = $('cards'); box.innerHTML = '';
   for (const offer of offers){
     const btn = document.createElement('button');
@@ -2429,9 +2550,9 @@ function renderOffers(offers){
   $('btn-reroll').disabled = G.rerolls<=0;
   $('btn-skip').textContent = S.noRepair ? 'skip (repair disabled by curse)' : 'skip → repair firewall +18%';
 }
-$('btn-reroll').onclick = () => { if (G.rerolls>0){ replayInput('reroll'); G.rerolls--; if (S.diceReroll) G.pity += 1; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
+$('btn-reroll').onclick = () => { if (G.rerolls>0){ replayInput('reroll'); slog('reroll', { left:G.rerolls-1 }); G.rerolls--; if (S.diceReroll) G.pity += 1; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
 $('btn-skip').onclick = () => {
-  replayInput('skip');
+  replayInput('skip'); slog('skip', { sacrificeStacks:G.sacrificeStacks||0, loadedDice:!!S.loadedDice });
   declineOfferedUltimates();
   if (S.loadedDice){ // sacrifice a pick to load the next offers
     G.sacrificeStacks = (G.sacrificeStacks||0) + 1;
@@ -2464,6 +2585,7 @@ function startDaily(){
   startGame(null);
   G.daily = label;
   if (RP){ RP.seed = 'daily:'+label; RP.daily = label; }
+  slog('daily-seed', { seed:RP.seed, label });
   banner(`daily seed: ${label}`);
 }
 const HINTS = [
@@ -2475,6 +2597,8 @@ const HINTS = [
 ];
 function startGame(resume){
   newRun(resume);
+  slog('run-start', { seed:RP.seed, build:BUILD, resumed:!!resume,
+    settings:Object.assign({}, settings), tuning:Object.assign({}, tuning) });
   hideScreens(); $('hud').classList.remove('hidden');
   $('btn-supernova').classList.add('hidden');
   $('btn-ultimate').classList.add('hidden');
@@ -2493,6 +2617,12 @@ $('btn-pause').onclick = pauseGame;
 $('btn-pause-replay').onclick = () => openReplay('screen-pause');
 $('btn-end-replay').onclick = () => openReplay('screen-end');
 $('btn-replay-close').onclick = closeReplay;
+for (const pre of ['pause','end']){
+  $('btn-'+pre+'-bundle').onclick = downloadDebugBundle;
+  $('btn-'+pre+'-log-json').onclick = downloadSessionLogJson;
+  $('btn-'+pre+'-log-text').onclick = downloadSessionLogText;
+  $('btn-'+pre+'-log-copy').onclick = copySessionLog;
+}
 $('btn-replay-export').onclick = downloadReplay;
 $('btn-replay-play').onclick = () => {
   const f = RP?.frames||[]; if (!f.length) return;
@@ -2507,11 +2637,11 @@ $('replay-scrub').addEventListener('input', e=>{
   RV.t = f[0].t + (f[f.length-1].t-f[0].t) * (Number(e.target.value)/1000);
   RV.playing = false; syncReplayControls();
 });
-$('btn-unpause').onclick = () => { G.paused=false; replayInput('resume'); hideScreens(); };
+$('btn-unpause').onclick = () => { G.paused=false; replayInput('resume'); slog('resume'); hideScreens(); };
 $('btn-quit').onclick = () => { saveRun(); G=null; $('hud').classList.add('hidden'); refreshStart(); show('screen-start'); };
 function pauseGame(){
   if (!G || G.ended || G.levelup) return;
-  G.paused = true; replayInput('pause'); replaySnapshot(); saveRun();
+  G.paused = true; replayInput('pause'); slog('pause'); replaySnapshot(); saveRun();
   $('pause-stats').textContent = `${fmtTime(G.t)} · level ${G.level} · kills ${G.kills} · firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}`;
   renderPauseBuild();
   show('screen-pause');
@@ -2710,4 +2840,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   endingDuration:ENDING_DURATION, statsRaw:()=>S,
   update, render, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
   settings:()=>settings, applySettings, endRun, store, startDaily, dailySeed, renderCodex, sfx,
-  replay:()=>RP, replayExportData, replaySnapshot, replayCapture, openReplay, closeReplay, replayViewer:()=>RV, drawReplay };
+  replay:()=>RP, replayExportData, replaySnapshot, replayCapture, openReplay, closeReplay, replayViewer:()=>RV, drawReplay,
+  sessionLog:()=>SL, sessionLogData, sessionLogText, slog, downloadDebugBundle };
