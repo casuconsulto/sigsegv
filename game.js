@@ -125,7 +125,7 @@ function newRun(resume){
     fwMax:tuning.firewallHp, fwMaxBase:tuning.firewallHp, fw:tuning.firewallHp, armor:0,
     launcherX:0.5, launcherVX:0, stillTime:0, shake:0,
     orbsOwned:{ pebble:1 }, orbTimers:{}, picks:[], // picks: {id, lvl, curses:[ids]}
-    enemies:[], balls:[], particles:[], texts:[], glyphs:[], ducks:[],
+    enemies:[], balls:[], particles:[], texts:[], glyphs:[], ducks:[], burstsFx:[],
     spawnTimer:0, eliteTimer:42, bossSpawned:false, bossesSpawned:{}, boss:null, phaseIdx:0,
     zeroDay:{ next:38, active:0, x:0.5, meter:0 },
     secretAvailable: Math.random()<0.6,
@@ -137,7 +137,7 @@ function newRun(resume){
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
-    glyphs:[], ducks:[], shrapnel:[], ending:null, ended:false, paused:false, levelup:false });
+    glyphs:[], ducks:[], shrapnel:[], burstsFx:[], ending:null, ended:false, paused:false, levelup:false });
   replayReset(resume); sessionLogReset();
   rebuildStats();
   return G;
@@ -851,7 +851,7 @@ function killEnemy(en, element){
   G.kills++;
   if (S.harvestEvery && G.kills % S.harvestEvery === 0){
     addText(W/2, firewallY()+40, '木 harvest', elColor('wood'), true);
-    burst(W/2, firewallY()+60, 'wood', 24);
+    burst(W/2, firewallY()+60, 'wood', 24, 190); // harvest nova ring (promised in card visual)
     for (const o of G.enemies){
       if (o.dead || o.y > firewallY()+190) continue;
       damageEnemy(o, S.harvestDmg*effStats().dmgMul, 'wood');
@@ -874,6 +874,7 @@ function killEnemy(en, element){
     if (S.absolutionCleanse)
       for (const o of G.enemies) if(!o.dead && Math.hypot(o.x-en.x,o.y-en.y)<90) cleanseEnemy(o, true);
   }
+  if (S.titheBurst && en.curseStacks>0) burstFx(en.x, en.y, 'dark', 80);
   if (S.titheBurst && en.curseStacks>0)
     for (const o of G.enemies) if(o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<80)
       applyCurse(o, Math.ceil(en.curseStacks/2), 1);
@@ -898,12 +899,12 @@ function killEnemy(en, element){
   if (S.pactRepair) gainFw(S.pactRepair);
   if (en.elite && S.gcEliteArmor) gainArmor(S.gcEliteArmor);
   if (S.wildfirePop && en.burn>0 && !S.chainReaction){
-    burst(en.x, en.y, 'fire', 14);
+    burst(en.x, en.y, 'fire', 14, 70);
     for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<70)
       damageEnemy(o, 8*effStats().dmgMul, 'fire');
   }
   if (S.chainReaction && en.burn>0){
-    burst(en.x, en.y, 'fire', 22);
+    burst(en.x, en.y, 'fire', 22, S.chainRadius); // chain reaction explosion ring
     const blasts = S.chainEcho ? [1, 0.5] : [1];
     for (const scale of blasts)
       for (const other of G.enemies)
@@ -938,7 +939,7 @@ function gainXp(n){
     if (S.ascendDmg){
       const dmg = S.ascendDmg * (S.ascendScale ? 1+G.level*0.15 : 1) * effStats().dmgMul;
       addText(G.launcherX*W, launcherY()-40, '✚ ascension', elColor('holy'), true);
-      burst(G.launcherX*W, launcherY()+40, 'holy', 22);
+      burst(G.launcherX*W, launcherY()+40, 'holy', 22, S.ascendScale?260:170); // ascension nova
       for (const o of G.enemies){
         if (o.dead || Math.hypot(o.x-G.launcherX*W, o.y-launcherY()) > (S.ascendScale?260:170)) continue;
         damageEnemy(o, dmg, 'holy');
@@ -999,7 +1000,7 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   if (S.backfireDmg && lost>=0.5 && !G.ended){
     const bx = G.fwImpactX||W/2;
     addText(bx, firewallY()+26, '✸ backfire', elColor('fire'));
-    burst(bx, firewallY()+20, 'fire', 14);
+    burst(bx, firewallY()+20, 'fire', 14, S.backfireRadius);
     for (const o of G.enemies){
       if (o.dead || Math.hypot(o.x-bx, o.y-firewallY()) > S.backfireRadius+o.r) continue;
       damageEnemy(o, S.backfireDmg*effStats().dmgMul, 'fire');
@@ -1015,7 +1016,23 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   if (lost>=1) sfx('breach');
   if (G.fw<=0 && !G.ended){ G.fw=0; endRun(null); }
 }
-function burst(x,y,element,n){
+// aoe burst/nova ring fx (oz round 16: "bursts are not visible", "novas
+// are not visible either"). root cause: burst() was ONLY 12-20 tiny 4px
+// sparks living 0.25-0.6s, radius never drawn, fully gated by
+// reduced-motion / particles=0, and silently dropped when the 420-particle
+// cap filled in late chaos. a burst ring is gameplay information (where
+// damage just landed, at what radius), so it is NOT a particle: it draws
+// above enemies, expands to the true radius, holds, then fades; reduced
+// motion gets a static full-radius ring that holds and fades (no expansion,
+// no rotation, no strobe); particles setting never gates it.
+function burstFx(x,y,element,radius){
+  if (!G || !(radius>0)) return;
+  const fx = G.burstsFx = G.burstsFx || [];
+  fx.push({ x, y, element, r:radius, t:0, dur:0.72 });
+  if (fx.length>48) fx.splice(0, fx.length-48); // bounded; oldest drops
+}
+function burst(x,y,element,n,radius){
+  if (radius) burstFx(x,y,element,radius);
   if (settings.reduced || settings.particles===0) return;
   n = Math.round(n*settings.particles);
   for (let i=0;i<n && G.particles.length<420;i++)
@@ -1290,7 +1307,7 @@ function renderEnding(lx, ly){
         ctx.moveTo(lx+Math.cos(a)*r1, ly+Math.sin(a)*r1);
         ctx.lineTo(lx+Math.cos(a)*r2, ly+Math.sin(a)*r2); ctx.stroke();
       }
-      const core = 26*(1-k)+4;
+      const core = 40*(1-k)+7;
       drawShape('triangle', lx, ly, core, '#fff3d6', elColor('fire'));
     } else { // detonation: shockwave rings, capped glow (no full-screen flash)
       const dt2 = t-1.5;
@@ -1300,28 +1317,37 @@ function renderEnding(lx, ly){
       grad.addColorStop(0.55,`rgba(255,180,84,${calm?0.18:0.34})`);
       grad.addColorStop(1,'rgba(255,92,57,0)');
       ctx.fillStyle=grad; ctx.beginPath(); ctx.arc(lx,ly,glowR,0,7); ctx.fill();
-      for (let ring=0; ring<3; ring++){
-        const rr = Math.max(0, dt2*(calm?200:420) - ring*64);
+      for (let ring=0; ring<4; ring++){
+        const rr = Math.max(0, dt2*(calm?240:460) - ring*64);
         if (rr<=0) continue;
-        ctx.strokeStyle = elColor('fire');
-        ctx.globalAlpha = clamp(1-dt2/2.6,0,1)*(0.95-ring*0.25);
-        ctx.lineWidth = 5-ring; ctx.setLineDash(ring?[10,8]:[]);
+        ctx.strokeStyle = ring%2 ? '#f4f8ff' : elColor('fire');
+        ctx.globalAlpha = clamp(1.15-dt2/2.8,0,1)*(1-ring*0.18);
+        ctx.lineWidth = 7-ring*1.2; ctx.setLineDash(ring?[12,8]:[]);
         ctx.beginPath(); ctx.arc(lx,ly,rr,0,7); ctx.stroke(); ctx.setLineDash([]);
+        // triangle shards riding the lead ring: pattern, not color alone
+        if (ring===0) for (let i=0;i<12;i++){ const a=i*Math.PI/6;
+          drawShape('triangle', lx+Math.cos(a)*rr, ly+Math.sin(a)*rr, 9, elColor('fire')); }
       }
+      // white-hot core disc that holds, then shrinks (no full-screen flash)
+      const coreR = Math.max(0, 54 - dt2*16);
+      if (coreR>0){ ctx.globalAlpha=clamp(1-dt2/3,0,1); ctx.fillStyle='#fff3d6';
+        ctx.beginPath(); ctx.arc(lx,ly,coreR,0,7); ctx.fill(); ctx.globalAlpha=1; }
       ctx.globalAlpha = 1;
       ctx.strokeStyle = elColor('fire'); ctx.lineWidth = 2.5;
       const spokeLen = clamp(dt2*300,0,Math.max(W,H));
       for (let i=0;i<16;i++){
         const a = i*Math.PI/8;
-        ctx.globalAlpha = clamp(1-dt2/2.2,0,1)*0.7;
+        ctx.globalAlpha = clamp(1.1-dt2/2.6,0,1)*0.85;
         ctx.beginPath();
         ctx.moveTo(lx+Math.cos(a)*40, ly+Math.sin(a)*40);
         ctx.lineTo(lx+Math.cos(a)*spokeLen, ly+Math.sin(a)*spokeLen); ctx.stroke();
       }
       ctx.globalAlpha = 1;
-      const gs = 30+ease(dt2/1.8)*70;
-      ctx.fillStyle='#0a0e14'; ctx.font=`bold ${gs}px monospace`;
-      ctx.fillText('🜂', cx, H*0.42);
+      const gs = 44+ease(dt2/1.8)*86;
+      ctx.font=`bold ${gs}px monospace`;
+      ctx.lineWidth=6; ctx.strokeStyle='#0a0e14'; // dark outline, light fill:
+      ctx.strokeText('🜂', cx, H*0.42);            // was near-black glyph on glow
+      ctx.fillStyle='#fff3d6'; ctx.fillText('🜂', cx, H*0.42);
     }
   }
   // ending glyph particles (nullify rain / worldtree leaves / supernova embers)
@@ -1347,7 +1373,7 @@ function renderEnding(lx, ly){
 // ---------- save / resume ----------
 function saveRun(){
   if (!G || G.ended) return;
-  const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, currentOffers, ...rest } = G;
+  const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, currentOffers, ...rest } = G;
   store.set('save', { ...rest,
     enemies: enemies.filter(e=>!e.boss).slice(0,80).map(e=>({ defId:e.def.id, affinity:e.affinity,
       x:e.x, y:e.y, hp:e.hp, maxHp:e.maxHp, elite:e.elite, name:e.name })) });
@@ -1477,7 +1503,7 @@ function update(dt){
     } } }
   // ward pulse / still roots / firewall regrowth (passive level twists)
   if (S.wardPulse){ G.wardTimer-=dt; if (G.wardTimer<=0){ G.wardTimer=6;
-    burst(W/2, firewallY()+30, 'shield', 18);
+    burst(W/2, firewallY()+30, 'shield', 18, 110); // ward pulse
     for (const en of G.enemies) if(!en.dead && en.y < firewallY()+110)
       damageEnemy(en, S.wardPulse*e.dmgMul, 'shield'); } }
   if (S.stillRootsDps && G.stillTime>1){ G.rootsTimer-=dt; if (G.rootsTimer<=0){ G.rootsTimer=1;
@@ -1525,7 +1551,7 @@ function update(dt){
             if (S.auraPulseIgnite && !en.dead) igniteEnemy(en, 1.4);
           }
         }
-        if (!settings.reduced) for (const b of G.balls) burst(b.x, b.y, 'fire', 4);
+        for (const b of G.balls) burst(b.x, b.y, 'fire', 4, pr); // searing pulse/nova ring per orb
       }
     }
     if (G.auraTimer<=0){
@@ -1684,7 +1710,7 @@ function update(dt){
             if (o!==en && (o.affinity==='dark'||o.affinity==='void'))
               damageEnemy(o, b.dmg*0.7*e.dmgMul, 'holy');
           }
-          burst(en.x, en.y, 'holy', 12);
+          burst(en.x, en.y, 'holy', 12, pr); // halo aoe burst ring at true radius
         }
         if (def.id==='umbra' && !en.dead)
           applyCurse(en, b.lvl>=3?2:1, b.lvl);
@@ -1709,7 +1735,7 @@ function update(dt){
             if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<70) shove(o, kb*0.6);
           if (S.seismic || (def.id==='boulder' && b.lvl>=5)){
             const slam = (S.seismic||10) * e.dmgMul;
-            burst(en.x, en.y, 'earth', 8);
+            burst(en.x, en.y, 'earth', 8, S.seismic&&b.lvl>=2?84:64); // seismic slam ring
             for (const o of G.enemies)
               if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<(S.seismic&&b.lvl>=2?84:64)){
                 damageEnemy(o, slam, 'earth');
@@ -1744,7 +1770,7 @@ function update(dt){
           if (S.skyBolt && G.fireCount%5===0 && G.enemies.length){
             const c = G.enemies.reduce((a,o)=>o.dead?a:(a&&a.y<o.y?a:o), null);
             if (c){ G.particles.push({kind:'arc', x:c.x, y:firewallY(), tx:c.x, ty:c.y, life:0.25, max:0.25, element:'lightning'});
-              addText(c.x, c.y-c.r-12, '⚡', elColor('lightning'), true);
+              addText(c.x, c.y-c.r-12, '⚡', elColor('lightning'), true); burstFx(c.x, c.y, 'lightning', 80);
               for (const o of G.enemies) if (!o.dead && Math.hypot(o.x-c.x,o.y-c.y)<80)
                 damageEnemy(o, 20*e.dmgMul, 'lightning'); }
           }
@@ -1752,7 +1778,7 @@ function update(dt){
         if (def.explode && !b.exploded){
           b.exploded = true;
           const pr = (def.aoe?.radius||62) * (b.lvl>=2?1.3:1);
-          burst(b.x, b.y, 'fire', 20);
+          burst(b.x, b.y, 'fire', 20, pr); // fireburst explosion ring at true radius
           addText(b.x, b.y-14, '✸', elColor('fire'), true);
           for (const o of G.enemies){
             if (o.dead || Math.hypot(o.x-b.x,o.y-b.y) > pr+o.r) continue;
@@ -1895,6 +1921,8 @@ function update(dt){
   G.enemies = G.enemies.filter(en=>!en.dead);
   for (const p of G.particles){ p.life-=dt; if(p.kind==='spark'){ p.x+=p.vx*dt; p.y+=p.vy*dt; } }
   G.particles = G.particles.filter(p=>p.life>0);
+  for (const f of (G.burstsFx||[])) f.t += dt;
+  if (G.burstsFx) G.burstsFx = G.burstsFx.filter(f=>f.t<f.dur);
   for (const t of G.texts){ t.life-=dt; t.y-=34*dt; }
   G.texts = G.texts.filter(t=>t.life>0);
   G.shake = Math.max(0, G.shake - dt*22);
@@ -2156,16 +2184,20 @@ function render(){
     ctx.fillStyle = '#ffd24d'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
     ctx.fillText(gl.glyph, gl.x, gl.y+6);
   }
-  // aoe pool zones: hatched disc + element glyphs, shrinks as it burns out
+  // aoe pool zones: disc + glyphs. outer ring = TRUE radius (solid, always);
+  // inner dashed ring shrinks with remaining life (time, not radius).
   for (const z of (G.zones||[])){
     const zc = elColor(z.element), frac = clamp(z.life/(z.max||z.life),0,1);
-    ctx.globalAlpha = 0.10+0.14*frac; ctx.fillStyle = zc;
+    ctx.globalAlpha = 0.16+0.16*frac; ctx.fillStyle = zc;
     ctx.beginPath(); ctx.arc(z.x,z.y,z.r,0,7); ctx.fill(); ctx.globalAlpha=1;
-    ctx.strokeStyle = zc; ctx.lineWidth=2; ctx.setLineDash([6,5]);
-    ctx.beginPath(); ctx.arc(z.x,z.y,z.r*frac,0,7); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = zc; ctx.font='13px monospace'; ctx.textAlign='center';
-    for (let i=0;i<5;i++){ const a=i*Math.PI*2/5 + (settings.reduced?0:G.t*0.8);
-      ctx.fillText(ELEMENTS[z.element].glyph, z.x+Math.cos(a)*z.r*0.65, z.y+Math.sin(a)*z.r*0.65+4); }
+    ctx.strokeStyle = zc; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(z.x,z.y,z.r,0,7); ctx.stroke();
+    ctx.lineWidth=2; ctx.setLineDash([6,5]);
+    ctx.beginPath(); ctx.arc(z.x,z.y,Math.max(2,z.r*frac),0,7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = zc; ctx.font='bold 15px monospace'; ctx.textAlign='center';
+    for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*0.8);
+      ctx.fillText(ELEMENTS[z.element].glyph, z.x+Math.cos(a)*z.r*0.72, z.y+Math.sin(a)*z.r*0.72+5); }
+    ctx.fillText(ELEMENTS[z.element].glyph, z.x, z.y+5);
   }
   // enemies: shape by base type, badge glyph by affinity, affix glyphs above
   for (const en of G.enemies){
@@ -2219,9 +2251,9 @@ function render(){
     const fc = elColor('fire');
     for (const b of G.balls){
       ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7);
-      ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.85:0.5;
+      ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.95:0.68;
       ctx.lineWidth = pulsing?3.5:2; ctx.setLineDash([7,5]); ctx.stroke(); ctx.setLineDash([]);
-      ctx.globalAlpha = pulsing?0.16:0.07; ctx.fillStyle = fc;
+      ctx.globalAlpha = pulsing?0.22:0.12; ctx.fillStyle = fc;
       ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
       const n = 6, rot = settings.reduced ? 0 : G.t*1.6;
       for (let i=0;i<n;i++){
@@ -2238,10 +2270,14 @@ function render(){
     ctx.globalAlpha = b.ghost?0.55:1;
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
     if (b.def.aoe?.mode==='aura'){ const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
-      ctx.strokeStyle=elColor(b.def.aoe.element); ctx.lineWidth=2; ctx.setLineDash([6,5]);
+      const ac=elColor(b.def.aoe.element);
+      ctx.globalAlpha=0.13; ctx.fillStyle=ac;
+      ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.fill(); ctx.globalAlpha=1;
+      ctx.strokeStyle=ac; ctx.lineWidth=2.5; ctx.setLineDash([7,5]);
       ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle=elColor(b.def.aoe.element); ctx.font='13px monospace'; ctx.textAlign='center';
-      ctx.fillText(ELEMENTS[b.def.aoe.element].glyph, b.x, b.y-ar-4); }
+      ctx.fillStyle=ac; ctx.font='bold 14px monospace'; ctx.textAlign='center';
+      for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*1.4);
+        ctx.fillText(ELEMENTS[b.def.aoe.element].glyph, b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar+5); } }
     if (b.def.magnet){ const mr=b.def.magnet*(b.lvl>=2?1.4:1);
       ctx.strokeStyle=elColor('metal'); ctx.lineWidth=1.5; ctx.setLineDash([3,6]);
       ctx.beginPath(); ctx.arc(b.x,b.y,mr,0,7); ctx.stroke(); ctx.setLineDash([]); }
@@ -2263,6 +2299,29 @@ function render(){
       ctx.stroke(); ctx.globalAlpha=1; }
     else { ctx.fillStyle=elColor(p.element); ctx.globalAlpha=p.life/p.max;
       ctx.fillRect(p.x-2,p.y-2,4,4); ctx.globalAlpha=1; }
+  }
+  // aoe burst/nova rings: above enemies+balls, expanding to true radius,
+  // brief hold, fade. double ring (solid element + dashed light inner) +
+  // element glyphs on circumference + center glyph: pattern/glyph identity,
+  // protanomaly-safe, no strobing. reduced motion: static full-radius ring.
+  for (const f of (G.burstsFx||[])){
+    const fc = elColor(f.element), glyph = ELEMENTS[f.element]?.glyph || '✸';
+    const grow = settings.reduced ? 1 : clamp(f.t/0.18, 0, 1);
+    const easeG = 1-(1-grow)*(1-grow);
+    const rr = Math.max(3, f.r*easeG);
+    const alpha = f.t<0.42 ? 1 : clamp(1-(f.t-0.42)/(f.dur-0.42), 0, 1);
+    ctx.globalAlpha = 0.20*alpha; ctx.fillStyle = fc;
+    ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.fill();
+    ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 4.5;
+    ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.stroke();
+    ctx.strokeStyle = '#f4f8ff'; ctx.lineWidth = 2; ctx.setLineDash([9,7]);
+    ctx.beginPath(); ctx.arc(f.x,f.y,Math.max(2,rr-7),0,7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = fc; ctx.font='bold 17px monospace'; ctx.textAlign='center';
+    const ng = clamp(Math.round(f.r/16), 6, 12), rot = settings.reduced?0:f.t*2.2;
+    for (let i=0;i<ng;i++){ const a=rot+i*Math.PI*2/ng;
+      ctx.fillText(glyph, f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr+6); }
+    ctx.font='bold 22px monospace'; ctx.fillText(glyph, f.x, f.y+8);
+    ctx.globalAlpha = 1;
   }
   // explosive shrapnel: dashed tracer + ✸ head, source -> firewall
   for (const sh of (G.shrapnel||[])){
