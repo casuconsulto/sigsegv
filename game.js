@@ -529,7 +529,7 @@ function checkUltimates(dt){
     } else if (ult.trigger==='armed' && !G.supernovaArmed){
       G.supernovaArmed = true;
       $('btn-supernova').classList.remove('hidden');
-      banner('supernova armed — fire it when you choose');
+      banner('supernova armed');
     }
     // chosen (nullify) is injected into level-up offers by rollOffers
   }
@@ -560,7 +560,7 @@ function endRun(ult){
 `exit code: ${ult?0:139}
 ending: ${ult?ult.name+' ('+ult.trigger+')':'firewall breached'}
 time: ${fmtTime(G.t)}   level: ${G.level}   kills: ${G.kills}
-score: ${score}${ult?' (win-state ×2)':''}
+score: ${score}
 orbs: ${Object.entries(G.orbsOwned).map(([id,l])=>`${findDef(id).name} lv${l}`).join(', ')}
 passives: ${G.picks.map(p=>`${findDef(p.id).name} lv${p.lvl}`).join(', ')||'none'}
 elements: ${Object.entries(pts).filter(([,v])=>v>0).map(([k,v])=>`${ELEMENTS[k].glyph}${v}`).join(' ')}
@@ -656,8 +656,7 @@ function renderEnding(lx, ly){
     ctx.fillStyle='#d7e3f4'; ctx.font=`bold ${glyphSize}px monospace`;
     ctx.fillText('∅', cx, cy+glyphSize*0.36);
     if (t>3.25){ // core dump types itself into the void
-      const lines = ['nullify: level swallowed, player included',
-        'process exited with code 0', 'core dumped to /dev/null'];
+      const lines = ['core dumped to /dev/null'];
       ctx.font='14px monospace'; ctx.fillStyle='#8494ab';
       lines.forEach((line,i)=>{
         const shown = Math.floor(clamp((t-3.25-i*0.35)/0.5,0,1)*line.length);
@@ -735,8 +734,6 @@ function renderEnding(lx, ly){
       }
       const core = 26*(1-k)+4;
       drawShape('triangle', lx, ly, core, '#fff3d6', elColor('fire'));
-      ctx.fillStyle='#d7e3f4'; ctx.font='bold 15px monospace';
-      ctx.fillText('critical mass', lx, ly+64);
     } else { // detonation: shockwave rings, capped glow (no full-screen flash)
       const dt2 = t-1.5;
       const glowR = 60+dt2*(calm?190:340);
@@ -767,8 +764,6 @@ function renderEnding(lx, ly){
       const gs = 30+ease(dt2/1.8)*70;
       ctx.fillStyle='#0a0e14'; ctx.font=`bold ${gs}px monospace`;
       ctx.fillText('🜂', cx, H*0.42);
-      if (dt2>1.1){ ctx.fillStyle='#d7e3f4'; ctx.font='14px monospace';
-        ctx.fillText('ember field: nothing left to chew', cx, H*0.60); }
     }
   }
   // ending glyph particles (nullify rain / worldtree leaves / supernova embers)
@@ -1581,7 +1576,7 @@ function cardHtml(offer){
     const u = offer.ultimate;
     return `<div class="cname">${u.glyph} ${u.name}</div>
       <div class="ctags">ultimate · ${u.element} · ${u.trigger} · <span class="pips">${'◆'.repeat(8)}</span></div>
-      <div>${u.desc}</div><div class="curse">taking this ends the run.</div>`;
+      <div class="curse">taking this ends the run.</div>`;
   }
   const d = offer.def;
   const ownedLvl = d.kind==='orb' ? (G.orbsOwned[d.id]||0) : (G.picks.find(p=>p.id===d.id)?.lvl||0);

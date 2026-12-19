@@ -567,13 +567,13 @@ const PAIR_SYNERGIES = [
 const ULTIMATES = [
   { id:'nullify', name:'nullify', element:'void', trigger:'chosen', gate:115, points:7,
     ending:'process exited with code 0', glyph:'∅',
-    desc:'take this card and the level is swallowed, including you. by decision.' },
+  },
   { id:'worldtree', name:'world tree', element:'wood', trigger:'inevitable', gate:115, points:7,
     ending:'root access granted', glyph:'木',
-    desc:'roots have been creeping all run. when they complete, the firewall is a trunk and the horde is forest. you cannot stop it.' },
+  },
   { id:'supernova', name:'supernova', element:'fire', trigger:'armed', gate:115, points:7,
     ending:'thermal shutdown', glyph:'🜂',
-    desc:'armed. the launcher becomes a star when you fire it. every second you wait is greed.' },
+  },
 ];
 
 
