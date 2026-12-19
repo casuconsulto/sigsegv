@@ -3052,6 +3052,9 @@ function refreshStart(){
   $('best').textContent = codex.best
     ? `best: ${codex.best.score} pts · ${fmtTime(codex.best.time)} · ${codex.best.ending} · runs ${codex.runs}` : '';
 }
+// under-development pill: preview surfaces only, never canonical prod
+if (!/preview/.test(location.hostname) && !/[?&]env=(preview|dev)/.test(location.search))
+  $('devpill').style.display='none';
 resize(); applySettings(); refreshStart(); show('screen-start');
 let last = performance.now(), stepAcc = 0;
 function frame(now){
