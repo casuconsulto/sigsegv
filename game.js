@@ -138,6 +138,7 @@ function newRun(resume){
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
     glyphs:[], ducks:[], shrapnel:[], ending:null, ended:false, paused:false, levelup:false });
+  replayReset(resume);
   rebuildStats();
   return G;
 }
@@ -145,6 +146,191 @@ function findDef(id){
   return ORBS.find(o=>o.id===id) || PASSIVES.find(p=>p.id===id) ||
          ANOMALOUS.find(p=>p.id===id) || CURSED.find(p=>p.id===id) || SECRET.find(p=>p.id===id);
 }
+
+// ---------- rolling 30s action replay (oz round 14, debugging) ----------
+// Honest shape: snapshot GHOST replay, not deterministic re-simulation.
+// The engine rolls Math.random() at dozens of call sites (daily seed swaps
+// the whole generator), so seed+inputs alone cannot re-simulate a normal
+// run yet. What we record, architected toward full replays:
+//   seed/daily label + timestamped inputs (launcher samples, picks,
+//   rerolls, skips, pause) + events (damage w/ source glyph, level-ups,
+//   bosses, endings) — kept for the whole run under hard caps, this is
+//   the future full-replay stream — plus 10hz entity snapshots in a
+//   30s ring buffer, which is what the viewer plays back today.
+// Full-run replay later = seed the RNG per run + replay inputs/events
+// through update(); the export format already carries that stream.
+const REPLAY_WINDOW = 30, REPLAY_HZ = 10;
+let RP = null; // recorder, deliberately outside G so saveRun never sees it
+const r3 = v => Math.round(v*1000)/1000;
+function replayReset(resume){
+  RP = { version:1, kind:'rolling-30s-ghost',
+    seed: resume ? 'resumed-run' : `run-${Date.now().toString(36)}`,
+    daily:null, startedAt:new Date().toISOString(),
+    inputs:[], events:[], frames:[], lastSnap:-1, lastInputT:-1, lastInputX:null };
+}
+function replayInput(type, data){
+  if (!RP || !G) return;
+  RP.inputs.push(Object.assign({ t:r3(G.t), type }, data||{}));
+  if (RP.inputs.length>20000) RP.inputs.splice(0, RP.inputs.length-20000);
+}
+function replayEvent(type, data){
+  if (!RP || !G) return;
+  RP.events.push(Object.assign({ t:r3(G.t), type }, data||{}));
+  if (RP.events.length>6000) RP.events.splice(0, RP.events.length-6000);
+}
+// one ghost frame: compact arrays, coords normalized to field size.
+// enemy [x,y,r,hpFrac,shape,affinity,affixGlyphs,elite] · ball [x,y,r,element]
+// zone [x,y,r,element]
+function replaySnapshot(){
+  if (!RP || !G) return;
+  RP.frames.push({
+    t:r3(G.t), lx:r3(G.launcherX), fw:Math.round(G.fw), fwMax:Math.round(G.fwMax),
+    armor:Math.floor(G.armor), level:G.level, kills:G.kills,
+    fy:r3(firewallY()/H), ly:r3(launcherY()/H),
+    enemies:G.enemies.filter(e=>!e.dead).slice(0,180).map(e=>[
+      r3(e.x/W), r3(e.y/H), r3(e.r/W), r3(clamp(e.hp/Math.max(1,e.maxHp),0,1)),
+      e.def.shape, e.affinity, (e.affixes||[]).map(a=>a.glyph).join(''), e.elite?1:0]),
+    balls:G.balls.slice(0,240).map(b=>[r3(b.x/W), r3(b.y/H), r3(b.r/W), b.def.tags.element]),
+    zones:(G.zones||[]).slice(0,32).map(z=>[r3(z.x/W), r3(z.y/H), r3(z.r/W), z.element]),
+  });
+  const cutoff = G.t - REPLAY_WINDOW - 0.5;
+  while (RP.frames.length>2 && RP.frames[0].t < cutoff) RP.frames.shift();
+  if (RP.frames.length>400) RP.frames.splice(0, RP.frames.length-400); // hard bound
+  RP.lastSnap = G.t;
+}
+// called every animation frame; cheap no-op between 10hz ticks
+function replayCapture(){
+  if (!RP || !G || G.paused || G.levelup || G.ended || G.ending) return;
+  if (G.t - RP.lastInputT >= 0.2 &&
+      (RP.lastInputX===null || Math.abs(G.launcherX-RP.lastInputX) > 0.002)){
+    replayInput('launcher', { x:r3(G.launcherX) });
+    RP.lastInputT = G.t; RP.lastInputX = G.launcherX;
+  }
+  if (G.t - RP.lastSnap >= 1/REPLAY_HZ) replaySnapshot();
+}
+function replayExportData(){
+  if (!RP) return null;
+  const frames = RP.frames;
+  return {
+    game:'sigsegv', replayVersion:1, kind:RP.kind,
+    note:'ghost replay: 10hz snapshots for the last 30s + whole-run input/event stream (seed+inputs is the future full-replay path; normal runs are not yet RNG-seeded, daily runs are)',
+    seed:RP.seed, daily:RP.daily, startedAt:RP.startedAt,
+    exportedAt:new Date().toISOString(),
+    window: frames.length ? { from:frames[0].t, to:frames[frames.length-1].t,
+      seconds:r3(frames[frames.length-1].t-frames[0].t), hz:REPLAY_HZ } : null,
+    build: G ? { level:G.level, kills:G.kills, time:r3(G.t),
+      orbs:Object.assign({}, G.orbsOwned),
+      picks:G.picks.map(p=>({ id:p.id, lvl:p.lvl, curses:p.curses||[] })),
+      sets:Object.keys(G.setsActive||{}) } : null,
+    legend:{ enemy:'[x,y,r,hpFrac,shape,affinity,affixGlyphs,elite] normalized coords',
+      ball:'[x,y,r,element]', zone:'[x,y,r,element]' },
+    inputs:RP.inputs, events:RP.events, frames,
+  };
+}
+function downloadReplay(){
+  const data = replayExportData(); if (!data) return;
+  const blob = new Blob([JSON.stringify(data)], { type:'application/json' });
+  const name = `sigsegv-replay-${data.seed}-${Math.round(data.window?.to||0)}s.json`;
+  const file = (typeof File!=='undefined') ? new File([blob], name, { type:'application/json' }) : null;
+  if (file && navigator.canShare && navigator.canShare({ files:[file] })){
+    navigator.share({ files:[file], title:'sigsegv replay' }).catch(()=>{});
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+}
+// viewer state; render() branches to drawReplay() while open
+const RV = { open:false, playing:false, t:0, speed:1, from:'screen-pause' };
+function replayFrameAt(t){
+  const f = RP?.frames||[]; if (!f.length) return null;
+  let lo=0, hi=f.length-1;
+  while (lo<hi){ const mid=(lo+hi+1)>>1; if (f[mid].t<=t) lo=mid; else hi=mid-1; }
+  return f[lo];
+}
+function openReplay(from){
+  if (!RP || RP.frames.length<2){ banner('no replay yet — play a few seconds first'); return; }
+  RV.open = true; RV.from = from;
+  RV.t = RP.frames[0].t;
+  RV.playing = !settings.reduced; // reduced motion: starts paused, scrub manually
+  buildReplayMarkers(); syncReplayControls();
+  show('screen-replay');
+}
+function closeReplay(){
+  RV.open = false; RV.playing = false;
+  show(RV.from);
+}
+function buildReplayMarkers(){
+  const box = $('replay-markers'); box.innerHTML = '';
+  const f = RP.frames, t0=f[0].t, span=Math.max(0.1, f[f.length-1].t-t0);
+  for (const ev of RP.events){
+    if (ev.t<t0 || ev.t>t0+span) continue;
+    let glyph=null, cls='';
+    if (ev.type==='damage') glyph = ev.glyph||'✸';
+    else if (ev.type==='levelup'){ glyph='▲'; cls='mk-level'; }
+    else if (ev.type==='pick'){ glyph='◆'; cls='mk-pick'; }
+    else if (ev.type==='boss') glyph='☠';
+    if (!glyph) continue;
+    const m = document.createElement('span');
+    m.textContent = glyph; m.className = cls;
+    m.style.left = ((ev.t-t0)/span*100)+'%';
+    m.title = `${fmtTime(ev.t)} ${ev.type}${ev.source?' '+ev.source:''}${ev.amount?' -'+Math.round(ev.amount):''}${ev.id?' '+ev.id:''}`;
+    m.onclick = ()=>{ RV.t = ev.t; RV.playing=false; syncReplayControls(); };
+    box.appendChild(m);
+  }
+}
+function syncReplayControls(){
+  const f = RP?.frames||[]; if (!f.length) return;
+  const t0=f[0].t, t1=f[f.length-1].t, span=Math.max(0.1,t1-t0);
+  $('replay-scrub').value = Math.round(clamp((RV.t-t0)/span,0,1)*1000);
+  $('replay-time').textContent = `${fmtTime(RV.t)} / ${fmtTime(t1)} · fw ${replayFrameAt(RV.t)?.fw??'—'}`;
+  $('btn-replay-play').textContent = RV.playing ? '⏸ pause' : '▶ play';
+  $('btn-replay-speed').textContent = `speed ×${RV.speed}`;
+}
+function drawReplay(){
+  const th = currentTheme();
+  ctx.fillStyle = th.bg; ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle = th.grid; ctx.lineWidth = 1;
+  for (let x=0;x<W;x+=28){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+  for (let y=0;y<H;y+=28){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  const fr = replayFrameAt(RV.t); if (!fr) return;
+  const fy = fr.fy*H, ly = fr.ly*H;
+  for (const z of fr.zones){
+    ctx.strokeStyle = elColor(z[3]); ctx.lineWidth=2; ctx.setLineDash([6,5]);
+    ctx.beginPath(); ctx.arc(z[0]*W, z[1]*H, z[2]*W, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.fillStyle = elColor('shield'); ctx.fillRect(0, fy, W, 5);
+  ctx.font='13px monospace'; ctx.textAlign='center';
+  for (let x=18;x<W;x+=36) ctx.fillText('⬡', x, fy+22);
+  for (const e of fr.enemies){
+    const x=e[0]*W, y=e[1]*H, r=Math.max(3,e[2]*W), col=elColor(e[5]);
+    drawShape(e[4], x, y, r, '#1b2739', col);
+    ctx.fillStyle=col; ctx.font=`bold ${Math.max(11,r)}px monospace`;
+    ctx.fillText(ELEMENTS[e[5]]?.glyph||'?', x, y+r*0.4);
+    if (e[6]){ ctx.fillStyle='#ffd24d'; ctx.font='12px monospace'; ctx.fillText(e[6], x, y-r-12); }
+    if (e[7] || e[3]<1){
+      ctx.fillStyle='#0d1420'; ctx.fillRect(x-r, y-r-8, r*2, 4);
+      ctx.fillStyle=e[7]?'#ffd24d':'#d7e3f4'; ctx.fillRect(x-r, y-r-8, r*2*e[3], 4);
+    }
+  }
+  for (const b of fr.balls)
+    drawShape(ELEMENTS[b[3]]?.shape||'circle', b[0]*W, b[1]*H, Math.max(2.5,b[2]*W), elColor(b[3]), '#0a0e14');
+  const lx = fr.lx*W;
+  ctx.strokeStyle = elColor('void'); ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(lx,ly,30,0,7); ctx.stroke();
+  drawShape('triangle', lx, ly+8, 16, '#d7e3f4', elColor('fire'));
+  ctx.fillStyle='#0a0e14'; ctx.font='bold 13px monospace'; ctx.fillText('▼', lx, ly+14);
+  // damage attribution flash near the firewall, same glyphs as live play
+  for (const ev of RP.events){
+    if (ev.type!=='damage' || Math.abs(ev.t-RV.t)>0.35) continue;
+    ctx.fillStyle='#ff7a59'; ctx.font='bold 18px monospace';
+    ctx.fillText(`-${Math.round(ev.amount)} ${ev.glyph}`, W/2, fy-16);
+  }
+  ctx.fillStyle='#8494ab'; ctx.font='13px monospace'; ctx.textAlign='left';
+  ctx.fillText(`↺ ghost ${fmtTime(fr.t)} · lv ${fr.level} · kills ${fr.kills} · ⬡ ${fr.fw}/${fr.fwMax} · armor ${fr.armor}`, 10, 24);
+}
+
 let S = baseStats();
 function rebuildStats(){
   S = baseStats();
@@ -372,7 +558,8 @@ function rollOffers(n){
   return offers;
 }
 function applyOffer(offer){
-  if (offer.ultimate){ startEnding(offer.ultimate); return; }
+  if (offer.ultimate){ replayEvent('ultimate-pick', { id:offer.ultimate.id }); startEnding(offer.ultimate); return; }
+  replayEvent('pick', { id:offer.def.id, curses:(offer.curses||[]).map(c=>c.id) });
   const def = offer.def;
   if (def.kind === 'orb'){
     G.orbsOwned[def.id] = (G.orbsOwned[def.id]||0) + 1;
@@ -482,6 +669,7 @@ function spawnBoss(def){
     name:def.name, armor:0, flash:0, vulnUntil: def.id==='captcha'?0:G.t+99999, glyphTimer:0, spawnTimer:2 };
   G.boss = boss;
   G.enemies.push(boss);
+  replayEvent('boss', { id:def.id, name:def.name });
   banner(`${def.mega?'mega-boss':'phase boss'}: ${def.name} — ${def.mechanic}`);
   sfx('boss');
   return boss;
@@ -641,7 +829,7 @@ function killEnemy(en, element){
 function gainXp(n){
   G.xp += n * S.xpMul * tuning.xpRate;
   while (G.xp >= G.xpNext){
-    G.xp -= G.xpNext; G.level++;
+    G.xp -= G.xpNext; G.level++; replayEvent('levelup', { level:G.level });
     if (S.ascendDmg){
       const dmg = S.ascendDmg * (S.ascendScale ? 1+G.level*0.15 : 1) * effStats().dmgMul;
       addText(G.launcherX*W, launcherY()-40, '✚ ascension', elColor('holy'), true);
@@ -672,6 +860,7 @@ function logDamage(glyph, amount, source){
   if (!G || !(amount>0.05)) return;
   G.damageLog = G.damageLog || [];
   G.damageLog.push({ t:G.t, glyph, amount, source:source||'unknown' });
+  replayEvent('damage', { glyph, amount:r3(amount), source:source||'unknown' });
   if (G.damageLog.length>12) G.damageLog.splice(0, G.damageLog.length-12);
 }
 function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
@@ -783,6 +972,8 @@ function startEnding(ult){
 }
 function endRun(ult){
   if (G.ended) return; G.ended = true;
+  replaySnapshot(); // final ghost frame, incl. the killing moment
+  replayEvent('ending', { id:ult?ult.id:'segfault' });
   if (origRandom){ Math.random = origRandom; origRandom = null; }
   store.del('save');
   codex.runs++;
@@ -1776,6 +1967,7 @@ function drawThemeAmbient(th, t){
   }
 }
 function render(){
+  if (RV.open){ drawReplay(); return; }
   const th = currentTheme();
   ctx.fillStyle = th.bg; ctx.fillRect(0,0,W,H);
   // graph paper grid (thermal: denser heat grid)
@@ -2052,7 +2244,7 @@ function drawIdle(){
 }
 
 // ---------- ui ----------
-const SCREENS = ['screen-start','screen-levelup','screen-pause','screen-end','screen-codex','screen-settings','screen-tuning'];
+const SCREENS = ['screen-start','screen-levelup','screen-pause','screen-end','screen-codex','screen-settings','screen-tuning','screen-replay'];
 let backTo = 'screen-start';
 function show(id){
   for (const s of SCREENS) $(s).classList.toggle('hidden', s!==id);
@@ -2237,8 +2429,9 @@ function renderOffers(offers){
   $('btn-reroll').disabled = G.rerolls<=0;
   $('btn-skip').textContent = S.noRepair ? 'skip (repair disabled by curse)' : 'skip → repair firewall +18%';
 }
-$('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; if (S.diceReroll) G.pity += 1; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
+$('btn-reroll').onclick = () => { if (G.rerolls>0){ replayInput('reroll'); G.rerolls--; if (S.diceReroll) G.pity += 1; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
 $('btn-skip').onclick = () => {
+  replayInput('skip');
   declineOfferedUltimates();
   if (S.loadedDice){ // sacrifice a pick to load the next offers
     G.sacrificeStacks = (G.sacrificeStacks||0) + 1;
@@ -2270,6 +2463,7 @@ function startDaily(){
   store.del('save');
   startGame(null);
   G.daily = label;
+  if (RP){ RP.seed = 'daily:'+label; RP.daily = label; }
   banner(`daily seed: ${label}`);
 }
 const HINTS = [
@@ -2296,11 +2490,28 @@ $('btn-resume').onclick = () => startGame(loadSave());
 $('btn-again').onclick = () => startGame(null);
 $('btn-end-home').onclick = () => { G=null; refreshStart(); show('screen-start'); };
 $('btn-pause').onclick = pauseGame;
-$('btn-unpause').onclick = () => { G.paused=false; hideScreens(); };
+$('btn-pause-replay').onclick = () => openReplay('screen-pause');
+$('btn-end-replay').onclick = () => openReplay('screen-end');
+$('btn-replay-close').onclick = closeReplay;
+$('btn-replay-export').onclick = downloadReplay;
+$('btn-replay-play').onclick = () => {
+  const f = RP?.frames||[]; if (!f.length) return;
+  if (!RV.playing && RV.t>=f[f.length-1].t-0.01) RV.t = f[0].t; // replay from top
+  RV.playing = !RV.playing; syncReplayControls();
+};
+$('btn-replay-speed').onclick = () => {
+  RV.speed = RV.speed>=4 ? 0.25 : RV.speed*2; syncReplayControls();
+};
+$('replay-scrub').addEventListener('input', e=>{
+  const f = RP?.frames||[]; if (!f.length) return;
+  RV.t = f[0].t + (f[f.length-1].t-f[0].t) * (Number(e.target.value)/1000);
+  RV.playing = false; syncReplayControls();
+});
+$('btn-unpause').onclick = () => { G.paused=false; replayInput('resume'); hideScreens(); };
 $('btn-quit').onclick = () => { saveRun(); G=null; $('hud').classList.add('hidden'); refreshStart(); show('screen-start'); };
 function pauseGame(){
   if (!G || G.ended || G.levelup) return;
-  G.paused = true; saveRun();
+  G.paused = true; replayInput('pause'); replaySnapshot(); saveRun();
   $('pause-stats').textContent = `${fmtTime(G.t)} · level ${G.level} · kills ${G.kills} · firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}`;
   renderPauseBuild();
   show('screen-pause');
@@ -2455,6 +2666,7 @@ const keys = {};
 addEventListener('keydown', e=>{
   keys[e.key.toLowerCase()] = true;
   if (G?.ending && G.ending.t>0.8 && (e.key===' '||e.key==='Enter')){ endRun(G.ending.ult); return; }
+  if (RV.open && e.key==='Escape'){ closeReplay(); return; }
   if (e.key==='Escape' || e.key.toLowerCase()==='p') G?.paused ? $('btn-unpause').click() : pauseGame();
   if (e.key.toLowerCase()==='t') $('btn-tune').click();
 });
@@ -2479,7 +2691,13 @@ resize(); applySettings(); refreshStart(); show('screen-start');
 let last = performance.now();
 function frame(now){
   const dt = clamp((now-last)/1000, 0, 0.05); last = now;
-  pollKeys(dt); update(dt); render();
+  if (RV.open && RV.playing && RP?.frames.length){
+    RV.t += dt*RV.speed;
+    const t1 = RP.frames[RP.frames.length-1].t;
+    if (RV.t>=t1){ RV.t=t1; RV.playing=false; }
+    syncReplayControls();
+  }
+  pollKeys(dt); update(dt); replayCapture(); render();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -2491,4 +2709,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall, logDamage, updateHud,
   endingDuration:ENDING_DURATION, statsRaw:()=>S,
   update, render, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
-  settings:()=>settings, applySettings, endRun, store, startDaily, dailySeed, renderCodex, sfx };
+  settings:()=>settings, applySettings, endRun, store, startDaily, dailySeed, renderCodex, sfx,
+  replay:()=>RP, replayExportData, replaySnapshot, replayCapture, openReplay, closeReplay, replayViewer:()=>RV, drawReplay };

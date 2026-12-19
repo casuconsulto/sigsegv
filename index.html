@@ -71,6 +71,7 @@
     <div id="pause-build"></div>
     <button id="btn-unpause" class="big">▶ resume</button>
     <div class="row">
+      <button id="btn-pause-replay">↺ replay last 30s</button>
       <button id="btn-pause-settings">accessibility</button>
       <button id="btn-quit">abandon run</button>
     </div>
@@ -81,8 +82,24 @@
     <pre id="crashdump"></pre>
     <button id="btn-again" class="big">▶ run it again</button>
     <div class="row">
+      <button id="btn-end-replay">↺ replay last 30s</button>
       <button id="btn-end-codex">codex</button>
       <button id="btn-end-home">home</button>
+    </div>
+  </section>
+
+  <section id="screen-replay" class="screen hidden" aria-label="replay viewer">
+    <div id="replay-panel">
+      <div id="replay-head"><span id="replay-title">↺ replay — last 30s (ghost)</span><span id="replay-time">0:00 / 0:00</span></div>
+      <div id="replay-markers" aria-hidden="true"></div>
+      <input id="replay-scrub" type="range" min="0" max="1000" value="0" aria-label="scrub replay">
+      <div class="row">
+        <button id="btn-replay-play">⏸ pause</button>
+        <button id="btn-replay-speed">speed ×1</button>
+        <button id="btn-replay-export">⇩ export json</button>
+        <button id="btn-replay-close">← back</button>
+      </div>
+      <p class="dim small" id="replay-note">ghost replay: 10hz snapshots, not re-simulation. ◆ pick · ▲ level · damage glyphs on the timeline.</p>
     </div>
   </section>
 

@@ -121,3 +121,17 @@ body[data-theme="thermal"] h1 { text-shadow:3px 0 0 rgba(255,92,57,.55), -3px 0 
 /* round 12: full-hp bar was orange hatch = read as stuck damage flash.
    calm teal at rest; red hatch only while actually hit. */
 #fwbar.hit #fwfill { background: repeating-linear-gradient(45deg, #ff3b30 0 8px, #b42318 8px 16px); }
+
+/* round 14: rolling 30s ghost replay viewer (canvas shows through) */
+#screen-replay { justify-content:flex-end; background:transparent; pointer-events:none; padding:12px; z-index:6; }
+#replay-panel { pointer-events:auto; width:100%; max-width:460px; background:rgba(13,20,32,.94);
+  border:1px solid var(--line); border-radius:12px; padding:12px 14px; display:flex; flex-direction:column; gap:8px; }
+#replay-head { display:flex; justify-content:space-between; gap:10px; font-size:13px; font-weight:700; }
+#replay-time { color:var(--accent2); }
+#replay-markers { position:relative; height:18px; }
+#replay-markers span { position:absolute; transform:translateX(-50%); font-size:12px; color:var(--danger);
+  cursor:pointer; line-height:18px; }
+#replay-markers span.mk-pick { color:var(--accent2); }
+#replay-markers span.mk-level { color:var(--accent); }
+#replay-scrub { width:100%; }
+#replay-panel .row button { min-height:44px; padding:8px 12px; font-size:13px; }
