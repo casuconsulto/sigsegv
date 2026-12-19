@@ -70,11 +70,12 @@ function newRun(resume){
     guaranteedRare:false, nullifyOffered:false, supernovaArmed:false,
     treeProgress:0, ending:null, ended:false, paused:false, levelup:false,
     fireCount:0, echoTimer:4, daemonTimer:1.2, offlineTimer:30, offlineOrb:null, offlineUntil:0,
-    setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, impacts:0, wardTimer:6, rootsTimer:1,
+    setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, fwImpactGlyph:'✸', lastFwHit:null, shrapnel:[], impacts:0, wardTimer:6, rootsTimer:1,
+    ultOffer:{}, currentOffers:[],
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
-    glyphs:[], ducks:[], ending:null, ended:false, paused:false, levelup:false });
+    glyphs:[], ducks:[], shrapnel:[], ending:null, ended:false, paused:false, levelup:false });
   rebuildStats();
   return G;
 }
@@ -238,10 +239,15 @@ function rollOffers(n){
     return x;
   };
   const offers = [];
-  // nullify: chosen ultimate appears as a card when conditions are met
-  const nullify = ULTIMATES[0];
-  if (G.t >= nullify.gate && (elementPoints().void||0) >= nullify.points && !G.ended){
-    offers.push({ ultimate:nullify });
+  // chosen ultimates appear as a card when conditions are met — but declining
+  // one throttles it (oz round 5): 1st decline = 4-level offer cooldown,
+  // 2nd decline = converts to an armed button, never eats a pick slot again.
+  for (const ult of ULTIMATES.filter(u=>u.trigger==='chosen')){
+    const st = G.ultOffer[ult.id] || {};
+    if (st.armed) continue;
+    if (G.level < (st.cooldownUntilLevel||0)) continue;
+    if (G.t >= ult.gate && (elementPoints()[ult.element]||0) >= ult.points && !G.ended)
+      offers.push({ ultimate:ult });
   }
   const avail = pool.slice();
   while (offers.length < n && avail.length){
@@ -309,8 +315,8 @@ function pairSynergyActive(){
 
 // ---------- spawning ----------
 let W=400, H=700;
-const firewallY = () => 158; // ward line under the launcher; horde climbs the field
-const launcherY = () => 112;
+const firewallY = () => 178; // ward line under the launcher; horde climbs the field
+const launcherY = () => 132;
 function spawnEnemy(force){
   const t = G.t;
   const types = ENEMIES.filter(e=>t>=e.from);
@@ -445,8 +451,14 @@ function killEnemy(en, element){
     child.x = en.x+rand(-24,24); child.y = en.y+rand(-10,10);
     child.hp = child.maxHp = en.maxHp*0.35; child.r = 11;
   }
-  if (en.affixes.some(a=>a.explode) && !S.canopyBlockExplode)
-    damageFirewall(en.affixes.find(a=>a.explode).explode, 'fire');
+  if (en.affixes.some(a=>a.explode) && !S.canopyBlockExplode){
+    // explosive affix: shrapnel visibly flies to the firewall, THEN damages
+    // it (was: instant remote damage with no readable source — oz round 5)
+    const dmg = en.affixes.find(a=>a.explode).explode;
+    burst(en.x, en.y, 'fire', 18);
+    addText(en.x, en.y-en.r-10, '✸', '#ff7a59', true);
+    G.shrapnel.push({ x:en.x, y:en.y, sx:en.x, sy:en.y, tx:en.x, ty:firewallY(), t:0, dur:0.5, dmg });
+  }
   if (S.cdRefundOnKill) for (const id of Object.keys(G.orbTimers))
     G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.cdRefundOnKill);
   if (S.pactRepair) G.fw = clamp(G.fw + S.pactRepair, 0, G.fwMax);
@@ -485,7 +497,8 @@ function gainXp(n){
     G.pendingLevelups = (G.pendingLevelups||0)+1;
   }
 }
-function damageFirewall(amount, element, impactX){
+function damageFirewall(amount, element, impactX, sourceGlyph){
+  const fwBefore = G.fw, armorBefore = G.armor;
   let dmg = amount * (S.impactMul||1);
   // attunement: deep element points resist that affinity's chewing (spec §3)
   const pts = elementPoints();
@@ -498,6 +511,13 @@ function damageFirewall(amount, element, impactX){
     const absorbed = Math.min(G.armor, dmg); G.armor-=absorbed; G.fw -= (dmg-absorbed);
   }
   G.fwFlash = 0.28; if (impactX!=null) G.fwImpactX = impactX;
+  // attribution (oz round 5): every firewall hit names its source by glyph,
+  // on the impact point, as a floating number, and on the firewall bar.
+  const glyph = sourceGlyph || (element && ELEMENTS[element] ? ELEMENTS[element].glyph : '✸');
+  G.fwImpactGlyph = glyph;
+  const lost = Math.max(0, (fwBefore-G.fw) + (armorBefore-G.armor));
+  G.lastFwHit = { t:G.t, amount:lost, glyph, element:element||null };
+  if (lost>=0.5) addText(G.fwImpactX||W/2, firewallY()-18, `-${Math.round(lost)} ${glyph}`, '#ff7a59', lost>=15);
   if (settings.shake && !settings.reduced) G.shake = Math.min(7, G.shake+3);
   if (G.fw<=0 && !G.ended){ G.fw=0; endRun(null); }
 }
@@ -518,6 +538,23 @@ function banner(msg){
 }
 
 // ---------- ultimates / endings ----------
+function declineOfferedUltimates(){
+  for (const offer of (G.currentOffers||[])){
+    if (!offer.ultimate) continue;
+    const ult = offer.ultimate;
+    const st = G.ultOffer[ult.id] = G.ultOffer[ult.id] || { declines:0, cooldownUntilLevel:0, armed:false };
+    st.declines++;
+    if (st.declines >= 2 && !st.armed){
+      st.armed = true;
+      const btn = $('btn-ultimate');
+      btn.textContent = `${ult.glyph} ${ult.name} armed — fire it`;
+      btn.classList.remove('hidden');
+      banner(`${ult.glyph} ${ult.name} armed`);
+    } else {
+      st.cooldownUntilLevel = G.level + 4;
+    }
+  }
+}
 function checkUltimates(dt){
   const pts = elementPoints();
   for (const ult of ULTIMATES){
@@ -540,6 +577,7 @@ function startEnding(ult){
   G.ending = { ult, t:0, seed:Math.random()*1000 };
   $('screen-levelup').classList.add('hidden'); G.levelup=false;
   $('btn-supernova').classList.add('hidden');
+  $('btn-ultimate').classList.add('hidden');
 }
 function endRun(ult){
   if (G.ended) return; G.ended = true;
@@ -789,7 +827,7 @@ function renderEnding(lx, ly){
 // ---------- save / resume ----------
 function saveRun(){
   if (!G || G.ended) return;
-  const { enemies, balls, particles, texts, glyphs, ducks, boss, ...rest } = G;
+  const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, currentOffers, ...rest } = G;
   store.set('save', { ...rest,
     enemies: enemies.filter(e=>!e.boss).slice(0,80).map(e=>({ defId:e.def.id, affinity:e.affinity,
       x:e.x, y:e.y, hp:e.hp, maxHp:e.maxHp, elite:e.elite, name:e.name })) });
@@ -846,6 +884,19 @@ function update(dt){
       zd.meter = 0; zd.next = G.t + rand(42,60);
     }
   } else if (G.t >= zd.next){ zd.active = 8; zd.x = rand(0.2,0.8); zd.meter = 0; banner('zero-day window: feed the lit slot'); }
+  // explosive-affix shrapnel in flight to the firewall (visible source)
+  if (G.shrapnel?.length){
+    for (const sh of G.shrapnel){
+      sh.t += dt;
+      const k = clamp(sh.t/sh.dur, 0, 1);
+      sh.x = sh.sx + (sh.tx-sh.sx)*k;
+      sh.y = sh.sy + (sh.ty-sh.sy)*k - Math.sin(k*Math.PI)*36;
+      if (k>=1 && !sh.done){ sh.done = true;
+        burst(sh.tx, firewallY(), 'fire', 14);
+        damageFirewall(sh.dmg, 'fire', sh.tx, '✸'); }
+    }
+    G.shrapnel = G.shrapnel.filter(sh=>!sh.done);
+  }
   // orb offline curse
   if (S.orbOffline){
     G.offlineTimer -= dt;
@@ -1116,7 +1167,7 @@ function update(dt){
         // impact: collide with the barricade, deal damage (armor first in
         // damageFirewall), get knocked back with weight by size
         en.y = targetY; G.impacts++;
-        damageFirewall(en.dmg, en.affinity, en.x);
+        damageFirewall(en.dmg, en.affinity, en.x, ELEMENTS[en.affinity]?.glyph || '✸');
         burst(en.x, firewallY(), 'shield', en.boss?26:10);
         if (S.thorns>0){
           damageEnemy(en, S.thorns*e.dmgMul, 'shield');
@@ -1315,7 +1366,7 @@ function render(){
     ctx.strokeStyle = 'rgba(255,59,48,0.9)'; ctx.lineWidth = 2;
     for (let x=-20;x<W;x+=16){ ctx.beginPath(); ctx.moveTo(x,fy+16); ctx.lineTo(x+10,fy-4); ctx.stroke(); }
     ctx.fillStyle = '#ff3b30'; ctx.font = 'bold 20px monospace'; ctx.textAlign='center';
-    ctx.fillText('✸', G.fwImpactX||W/2, fy-8);
+    ctx.fillText(G.fwImpactGlyph||'✸', G.fwImpactX||W/2, fy-8);
   }
   ctx.font = '13px monospace'; ctx.textAlign='center';
   for (let x=18;x<W;x+=36) ctx.fillText('⬡', x, fy+22);
@@ -1421,6 +1472,15 @@ function render(){
     else { ctx.fillStyle=elColor(p.element); ctx.globalAlpha=p.life/p.max;
       ctx.fillRect(p.x-2,p.y-2,4,4); ctx.globalAlpha=1; }
   }
+  // explosive shrapnel: dashed tracer + ✸ head, source -> firewall
+  for (const sh of (G.shrapnel||[])){
+    ctx.strokeStyle='rgba(255,122,89,0.75)'; ctx.lineWidth=2; ctx.setLineDash([5,5]);
+    ctx.beginPath(); ctx.moveTo(sh.sx,sh.sy);
+    ctx.quadraticCurveTo((sh.sx+sh.tx)/2, Math.min(sh.sy,sh.ty)-72, sh.x, sh.y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle='#ff7a59'; ctx.font='bold 18px monospace'; ctx.textAlign='center';
+    ctx.fillText('✸', sh.x, sh.y+6);
+  }
   // launcher + summoning ring + passive glyph orbit (visual delta)
   const lx = G.launcherX*W, ly = launcherY();
   ctx.strokeStyle = elColor('void'); ctx.lineWidth=2;
@@ -1434,12 +1494,20 @@ function render(){
   const glyphs = [];
   if (G.picks.some(p=>p.id==='sudo')) glyphs.push('#');
   if (S.luck>0) glyphs.push('✦'.repeat(Math.min(3,Math.ceil(S.luck/3))));
-  if (S.echo) glyphs.push('∅echo');
-  if (S.daemon) glyphs.push('daemon');
+  if (S.echo) glyphs.push('∅');
+  if (S.daemon) glyphs.push('∅'.repeat(S.daemonCount));
   if (S.checksum) glyphs.push(`★${G.fireCount%S.checksumEvery}/${S.checksumEvery}`);
   if (S.tithe) glyphs.push('☾'.repeat(Math.min(6,1+buildCurseCount())));
-  ctx.fillStyle='#8494ab'; ctx.font='12px monospace';
-  glyphs.forEach((g,i)=>ctx.fillText(g, lx, ly-48-i*15));
+  if (glyphs.length){ // single icon row on a backing pill, clear of the HUD
+    const label = glyphs.join(' ');
+    ctx.font='12px monospace';
+    const tw = ctx.measureText(label).width;
+    const gx = clamp(lx, tw/2+10, W-tw/2-10), gy = ly-50;
+    ctx.fillStyle='rgba(10,14,20,0.82)';
+    ctx.beginPath(); ctx.roundRect(gx-tw/2-8, gy-13, tw+16, 19, 9); ctx.fill();
+    ctx.fillStyle='#8494ab'; ctx.textAlign='center';
+    ctx.fillText(label, gx, gy);
+  }
   if (S.stillness && G.stillTime>0.3){
     ctx.strokeStyle=elColor('wood'); ctx.lineWidth=3;
     for (let i=-1;i<=1;i++){ ctx.beginPath(); ctx.moveTo(lx+i*14,ly+20);
@@ -1494,7 +1562,9 @@ function updateHud(){
   $('xplabel').textContent = `lv ${G.level}`;
   $('fwfill').style.width = clamp(G.fw/G.fwMax*100,0,100)+'%';
   $('armorfill').style.width = clamp(G.armor/Math.max(1,S.armorCap)*100,0,100)+'%';
-  $('fwlabel').textContent = `⬡ firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}`;
+  const hit = G.lastFwHit && G.t - G.lastFwHit.t < 1.6 ? G.lastFwHit : null;
+  $('fwlabel').textContent = `⬡ ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}${hit?` · -${Math.round(hit.amount)} ${hit.glyph}`:''}`;
+  $('fwbar').classList.toggle('hit', (G.fwFlash||0) > 0);
   $('kills').textContent = `kills ${G.kills}`;
   const fams = familiesTouched();
   if (fams.size>=2){
@@ -1614,12 +1684,14 @@ function openLevelup(){
   show('screen-levelup');
 }
 function renderOffers(offers){
+  G.currentOffers = offers;
   const box = $('cards'); box.innerHTML = '';
   for (const offer of offers){
     const btn = document.createElement('button');
     btn.className = 'card r-' + (offer.ultimate ? 'ultimate' : offer.def.rarity);
     btn.innerHTML = cardHtml(offer);
     btn.onclick = () => {
+      if (!offer.ultimate) declineOfferedUltimates();
       applyOffer(offer);
       G.levelup = false; hideScreens();
       if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
@@ -1630,8 +1702,9 @@ function renderOffers(offers){
   $('btn-reroll').disabled = G.rerolls<=0;
   $('btn-skip').textContent = S.noRepair ? 'skip (repair disabled by curse)' : 'skip → repair firewall +18%';
 }
-$('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
+$('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
 $('btn-skip').onclick = () => {
+  declineOfferedUltimates();
   if (!S.noRepair) G.fw = clamp(G.fw + G.fwMax*0.18, 0, G.fwMax);
   G.levelup = false; hideScreens();
   if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
@@ -1640,6 +1713,7 @@ function startGame(resume){
   newRun(resume);
   hideScreens(); $('hud').classList.remove('hidden');
   $('btn-supernova').classList.add('hidden');
+  $('btn-ultimate').classList.add('hidden');
   updateHud();
   banner(resume ? 'run resumed' : 'boot: hold the firewall');
 }
@@ -1659,6 +1733,10 @@ function pauseGame(){
 }
 $('btn-supernova').onclick = () => {
   if (G?.supernovaArmed) startEnding(ULTIMATES.find(u=>u.id==='supernova'));
+};
+$('btn-ultimate').onclick = () => {
+  const ult = ULTIMATES.find(u=>u.trigger==='chosen' && G?.ultOffer[u.id]?.armed);
+  if (ult) startEnding(ult);
 };
 document.addEventListener('visibilitychange', ()=>{ if (document.hidden && G && !G.ended){ saveRun(); if(!G.levelup) pauseGame(); } });
 addEventListener('blur', ()=>{ if (G && !G.ended){ saveRun(); if(!G.levelup && !G.paused) pauseGame(); } });
@@ -1799,6 +1877,6 @@ requestAnimationFrame(frame);
 window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(),
   points:()=>elementPoints(), renderPauseBuild, pauseGame, offers:()=>rollOffers(3), apply:applyOffer,
   ultimates:ULTIMATES, data:{ORBS,PASSIVES,ANOMALOUS,CURSED,SECRET,ENEMIES},
-  requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding,
+  requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall,
   endingDuration:ENDING_DURATION, statsRaw:()=>S,
   update, render, newRun, findDef, codex:()=>codex };
