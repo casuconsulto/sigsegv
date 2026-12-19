@@ -243,12 +243,79 @@ already in v1 under our names:
 
 not yet in v1, candidates for the combinatorial explosion:
 - **aura**: BUILT as searing area (fire+aura, see round 4). aoe is a tag with modes, below.
-- **knockback passive**: hits shove enemies back down the field (effect:knockback in taxonomy, unimplemented). pairs with firewall defense and stillness builds.
-- **twin cast / fork()**: every cast drops one more orb. strong, probably epic+, visual: paired launch trails.
-- **chain spark**: each hit chains lightning to 2 enemies. needs lightning element (post-v1 roster); distinct from pyro `chain reaction` (burning deaths explode).
+- **knockback passive**: BUILT (gust orb + repulsion passive, round 9).
+- **twin cast / fork()**: BUILT (fork() passive, round 9).
+- **chain spark**: BUILT (tesla orb, lightning element, round 9).
 - **napalm pools**: BUILT as napalm passive (fire+pool, see round 4).
-- **sprout split**: orb splits in two on every hit (behavior:splitter, unimplemented as orb; enemy fork() splits). wood family candidate.
-- **fireburst**: exploding fire orb, drops faster per rank. bomb behavior candidate for pyro.
+- **sprout split**: BUILT (sprout orb, round 9).
+- **fireburst**: BUILT (fireburst orb, round 9).
+
+### ad screenshots round 2 (oz captures, 2026-12-19)
+
+six frames from the Pachinko RPG ad, filed at `research/pachinko-rpg-ad/`.
+visual inspection only; ideas to consider, no implementation implied.
+
+what the ad shows:
+- **peg grid in the upper field**: staggered rows of silver pegs between
+  barricade and horde; balls deflect off pegs before reaching enemies.
+  (sigsegv ruling stands: no pegs, horde is the pegs. noted as the one
+  structural difference, not a candidate.)
+- **x12 combo counter**: big center-screen "x12 COMBO!" — consecutive
+  hits/kills counted and celebrated in place.
+- **orb power stat**: top-right "⚡ ORB POWER 120", a single headline
+  number for build strength. coins top-left (11), hearts top-center (3).
+- **coins fly to the top bar**: kill rewards stream upward as coin
+  sprites into the barricade/HUD; big explosion frame is a coin fountain.
+- **x2 multiplier pickups**: pink x2 discs sitting on the field and on
+  the barricade, collected by play, doubling something (coins/xp/damage
+  unclear from frames).
+- **enemy types by silhouette**: teal ghost blobs, green stitched
+  zombies, mice, orange helmet-wearers (helmet = armored read), round
+  yellow-green blobs, pink barrels (explosive read). hp bars under some.
+- **lightning chain from the player**: bolt arcs from the character
+  down into the horde, chaining enemy to enemy.
+- **big explosion + coin fountain**: huge ring blast clearing a zone,
+  coins erupting everywhere, damage numbers in thousands.
+- **damage numbers**: floating per-hit numbers (153, 210, 1893, 16471).
+- **barricade with progress slider + devil icon**: the wall carries a
+  horizontal progress bar ending in a red devil face — wave/boss
+  progress read directly on the barricade.
+- **character with torch**: little figure stands on the barricade
+  holding a flaming torch; in other frames he moves along the wall and
+  coins collect where he stands. launcher-as-character.
+
+already have equivalents:
+- orb power headline ≈ sudo/overclock scaling + pause build view
+  (no single headline number; deliberate, taxonomy over one stat).
+- hearts ≈ firewall hp + armor bar (segmented, attributed).
+- lightning chain ≈ tesla orb chain spark (round 9), arcs from orb
+  hits rather than from the launcher.
+- big explosion ≈ burst/nova rings at true radius (round 16) +
+  supernova; coin fountain ≈ zero-day payout shower.
+- damage numbers: present, floating per hit.
+- enemy silhouettes: base type × affinity × affix with shape/glyph
+  identity; helmet-as-armor ≈ armored/shielder reads. barrels ≈
+  explosive affix with visible shrapnel.
+- barricade progress ≈ phase timer + boss schedule (not drawn on the
+  firewall itself).
+
+new ideas worth considering:
+- **combo counter**: consecutive-hit/kill streak with a center-screen
+  multiplier readout. could feed scaling (combo as a scaling axis),
+  zero-day meter, or score only. visible, juicy, cheap. candidate.
+- **field multiplier pickups**: x2 discs on the field/barricade that
+  orbs or the launcher collect — temporary xp/score/damage doubling.
+  a reason to steer somewhere specific, which steering currently
+  lacks beyond threat response. candidate.
+- **xp/coin fly-to-bar feedback**: kills emit motes that stream to
+  the xp bar/firewall, making economy visible (no invisible power
+  applied to income). candidate, pairs with combo.
+- **wave progress on the firewall**: progress slider + boss glyph
+  riding the firewall line itself, diegetic instead of HUD. candidate.
+- **launcher character**: a little figure (glitch cat?) standing on
+  the firewall at launcher x, torch-equivalent = element glyph flame.
+  pure identity/juice; the launcher is currently a triangle in a ring.
+  candidate.
 
 ## 13. playtest feedback round 1 (oz, 2026-12-18)
 
