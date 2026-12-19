@@ -69,7 +69,17 @@ function baseStats(){
     aimDeviationDeg:0, twinEvery:0, twinBonus:0, knockbackBonus:0, knockbackMul:1,
     knockbackSlow:false, knockbackSplash:false, chainBonus:0, chainDmgMul:1, chainRangeMul:1,
     chainRejump:false, skyBolt:false, chillVuln:0, chillTimeMul:1, freezeChance:0, shatter:false,
-    seismic:0, seismicSlow:false, seismicChain:false };
+    seismic:0, seismicSlow:false, seismicChain:false,
+    harvestEvery:0, harvestDmg:0, harvestRoot:false, harvestRepair:0,
+    backfireDmg:0, backfireRadius:0, backfireIgnite:false, backfireKb:false, backfireArmor:0,
+    ascendDmg:0, ascendArmor:0, ascendCleanse:false, ascendRepair:0, ascendScale:false,
+    meditateDmg:0, meditateXp:0, meditateRate:1, meditateCd:0,
+    hexPulse:0, hexSpread:false, hexTick:false, hexScale:false,
+    killScale:0, killCap:0, killSpeed:false, timeScale:0, timeCd:0, timeDouble:false,
+    despScale:0, despCd:0, despKb:false, despCrit:0,
+    crowdScale:0, crowdCap:0, crowdSize:false,
+    attuneStatus:0, attuneDmg:0, attuneSecond:false,
+    loadedDice:false, diceReroll:false, diceDmg:0, diceRepair:false, diceLuckPer:0 };
 }
 function newRun(resume){
   G = {
@@ -85,7 +95,7 @@ function newRun(resume){
     treeProgress:0, ending:null, ended:false, paused:false, levelup:false,
     fireCount:0, echoTimer:4, daemonTimer:1.2, offlineTimer:30, offlineOrb:null, offlineUntil:0,
     setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, fwImpactGlyph:'✸', lastFwHit:null, shrapnel:[], impacts:0, wardTimer:6, rootsTimer:1,
-    ultOffer:{}, currentOffers:[], suppressUntil:0, suppressMag:0,
+    ultOffer:{}, currentOffers:[], suppressUntil:0, suppressMag:0, sacrificeStacks:0, hexTimer:3,
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
@@ -141,6 +151,22 @@ function effStats(){
     e.dmgMul *= 1 + S.tithePerCurse * curses;
     e.vampirePct += S.titheLifesteal * (1 + curses*0.5);
   }
+  // taxonomy depth: scaling passives read live run state
+  if (S.killScale) e.dmgMul *= 1 + Math.min(S.killCap, S.killScale * G.kills/100);
+  if (S.timeScale){ e.dmgMul *= 1 + S.timeScale * (G.t/60);
+    if (S.timeDouble && G.t>=600) e.dmgMul *= 2; }
+  if (S.timeCd) e.cdMul *= 1 - Math.min(0.30, S.timeCd * (G.t/60));
+  if (S.despScale){ const missing = 1 - G.fw/Math.max(1,G.fwMax);
+    e.dmgMul *= 1 + S.despScale * missing;
+    if (S.despCd) e.cdMul *= 1 - S.despCd * missing;
+    if (S.despCrit && missing>0.7) e.critChance += S.despCrit; }
+  if (S.crowdScale) e.dmgMul *= 1 + Math.min(S.crowdCap, S.crowdScale * G.enemies.length);
+  if (S.meditateDmg && G.stillTime * S.meditateRate >= 2){
+    e.dmgMul *= 1 + S.meditateDmg;
+    if (S.meditateCd) e.cdMul *= 1 - S.meditateCd;
+  }
+  if (S.diceDmg) e.dmgMul *= 1 + S.diceDmg * (G.sacrificeStacks||0);
+  if (S.diceLuckPer) e.luck += S.diceLuckPer * (G.sacrificeStacks||0);
   e.luck += tuning.rarityLuck;
   return e;
 }
@@ -154,6 +180,11 @@ function elementPoints(){
     const def = findDef(pick.id); if (!def) continue;
     const el = def.tags.element;
     pts[el] = (pts[el]||0) + RARITY_POINTS[def.rarity] * pick.lvl;
+  }
+  // chaos counts as every element at half points for set bonuses (build-around)
+  if (pts.chaos){
+    for (const el of Object.keys(ELEMENTS))
+      if (el!=='chaos') pts[el] = (pts[el]||0) + pts.chaos*0.5;
   }
   return pts;
 }
@@ -196,6 +227,17 @@ function curseCapFor(ballLvl){
 }
 function applyCurse(en, stacks, ballLvl){
   en.curseStacks = Math.min(curseCapFor(ballLvl), (en.curseStacks||0) + stacks);
+  if (S.hexPulse && !en.dead && G){
+    const total = S.hexScale ? G.enemies.reduce((a,o)=>a+(o.curseStacks||0),0) : 0;
+    const dmg = S.hexPulse * (1 + total*0.03) * effStats().dmgMul;
+    G.particles.push({kind:'arc', x:en.x, y:en.y-20, tx:en.x, ty:en.y, life:0.15, max:0.15, element:'dark'});
+    for (const o of G.enemies)
+      if (!o.dead && Math.hypot(o.x-en.x,o.y-en.y)<76) damageEnemy(o, dmg, 'dark', { quiet:o!==en });
+    if (S.hexSpread){
+      const near = G.enemies.find(o=>o!==en && !o.dead && !o.curseStacks && Math.hypot(o.x-en.x,o.y-en.y)<90);
+      if (near) near.curseStacks = 1;
+    }
+  }
 }
 function cleanseEnemy(en, deep){
   const had = en.affixes.length;
@@ -459,6 +501,18 @@ function damageEnemy(en, amount, element, opts={}){
 function killEnemy(en, element){
   if (en.dead) return; en.dead = true;
   G.kills++;
+  if (S.harvestEvery && G.kills % S.harvestEvery === 0){
+    addText(W/2, firewallY()+40, '木 harvest', elColor('wood'), true);
+    burst(W/2, firewallY()+60, 'wood', 24);
+    for (const o of G.enemies){
+      if (o.dead || o.y > firewallY()+190) continue;
+      damageEnemy(o, S.harvestDmg*effStats().dmgMul, 'wood');
+      if (S.harvestRoot && !o.dead){ o.slow=Math.max(o.slow,2); o.slowPct=Math.max(o.slowPct,0.5); }
+    }
+    if (S.harvestRepair) gainFw(S.harvestRepair);
+  }
+  if (S.killSpeed) for (const id of Object.keys(G.orbTimers))
+    G.orbTimers[id] = Math.max(0, G.orbTimers[id]-0.02);
   if (S.absolution){
     const missing = 1 - G.fw/G.fwMax;
     let heal = S.absolutionHeal * (0.25 + missing) + (en.elite ? S.absolutionElite : 0);
@@ -523,6 +577,18 @@ function gainXp(n){
   G.xp += n * S.xpMul * tuning.xpRate;
   while (G.xp >= G.xpNext){
     G.xp -= G.xpNext; G.level++;
+    if (S.ascendDmg){
+      const dmg = S.ascendDmg * (S.ascendScale ? 1+G.level*0.15 : 1) * effStats().dmgMul;
+      addText(G.launcherX*W, launcherY()-40, '✚ ascension', elColor('holy'), true);
+      burst(G.launcherX*W, launcherY()+40, 'holy', 22);
+      for (const o of G.enemies){
+        if (o.dead || Math.hypot(o.x-G.launcherX*W, o.y-launcherY()) > (S.ascendScale?260:170)) continue;
+        damageEnemy(o, dmg, 'holy');
+        if (S.ascendCleanse && !o.dead) cleanseEnemy(o, false);
+      }
+      gainArmor(S.ascendArmor);
+      if (S.ascendRepair) gainFw(S.ascendRepair);
+    }
     if (S.gcOverflow) gainArmor(Math.min(12, G.xp*0.6));
     G.xpNext = Math.round(6 + G.level*3.6 + G.level*G.level*0.12); // quadratic tail: lv40+ slows down
     G.pendingLevelups = (G.pendingLevelups||0)+1;
@@ -561,6 +627,21 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   const lost = Math.max(0, (fwBefore-G.fw) + (armorBefore-G.armor));
   G.lastFwHit = { t:G.t, amount:lost, glyph, element:element||null };
   if (lost>=0.5) addText(G.fwImpactX||W/2, firewallY()-18, `-${Math.round(lost)} ${glyph}`, '#ff7a59', lost>=15);
+  if (S.backfireDmg && lost>=0.5 && !G.ended){
+    const bx = G.fwImpactX||W/2;
+    addText(bx, firewallY()+26, '✸ backfire', elColor('fire'));
+    burst(bx, firewallY()+20, 'fire', 14);
+    for (const o of G.enemies){
+      if (o.dead || Math.hypot(o.x-bx, o.y-firewallY()) > S.backfireRadius+o.r) continue;
+      damageEnemy(o, S.backfireDmg*effStats().dmgMul, 'fire');
+      if (!o.dead && S.backfireIgnite) igniteEnemy(o, 1);
+      if (!o.dead && S.backfireKb) o.kbVy = Math.max(o.kbVy||0, 130);
+    }
+    if (S.backfireArmor) gainArmor(S.backfireArmor);
+  }
+  if (S.despKb && G.fw < G.fwMax*0.3)
+    for (const o of G.enemies) if (!o.dead && o.y < firewallY()+70)
+      o.kbVy = Math.max(o.kbVy||0, 80);
   if (settings.shake && !settings.reduced) G.shake = Math.min(7, G.shake+3);
   if (G.fw<=0 && !G.ended){ G.fw=0; endRun(null); }
 }
@@ -1136,10 +1217,14 @@ function update(dt){
             if ((AFFINITY[r2][en.affinity]||1) > (AFFINITY[b.rolled][en.affinity]||1)) b.rolled = r2; }
         }
         const hitEl = S.searing ? 'fire' : (b.rolled || def.tags.element);
-        damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage, hitEl,
+        const momentum = def.family==='kinetic'
+          ? 0.7 + Math.hypot(b.vx,b.vy)/Math.max(1,def.speed) * 0.6 : 1;
+        damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage*momentum, hitEl,
           { crit:b.crit, vampirePct:(def.vampirePct||0)*b.mods.effectMul, deleteArmor:def.id==='nullshard'&&b.lvl>=5 });
         if (S.searing && !en.dead && def.tags.effect!=='burn') igniteEnemy(en, 0.8);
-        const statusMul = b.mods.effectMul * (S.monoStatusMul && def.tags.element===deepestElement() ? S.monoStatusMul : 1);
+        let statusMul = b.mods.effectMul * (S.monoStatusMul && def.tags.element===deepestElement() ? S.monoStatusMul : 1);
+        if (S.attuneStatus){ const pts2 = Object.values(elementPoints()).sort((a,b)=>b-a);
+          statusMul *= 1 + S.attuneStatus * ((pts2[0]||0) + (S.attuneSecond?(pts2[1]||0):0)); }
         if (def.tags.effect==='burn'){
           en.burn=def.burnTime*(1+0.15*(b.lvl-1));
           en.burnDps=Math.max(en.burnDps, def.burnDps*statusMul*e.burnMul);
@@ -1387,6 +1472,11 @@ function update(dt){
     : (S.stillDecay ? Math.max(0, G.stillTime-dt*1.5) : 0);
   if (S.armorRegen) gainArmor(S.armorRegen * (S.canopySurge && G.armor<1 ? 3 : 1) * dt);
   if (G.setsActive.terra>=2) gainArmor(1.5*dt);
+  if (S.hexTick){ G.hexTimer = (G.hexTimer==null?3:G.hexTimer) - dt;
+    if (G.hexTimer<=0){ G.hexTimer = 3;
+      for (const o of G.enemies) if (!o.dead && o.curseStacks>0)
+        damageEnemy(o, S.hexPulse*0.8*e.dmgMul, 'dark', { quiet:true }); } }
+  if (S.meditateXp && G.stillTime*S.meditateRate>=2) gainXp(S.meditateXp*dt*2);
   checkUltimates(dt);
   if (G.pendingLevelups>0 && !G.ending){ G.pendingLevelups--; openLevelup(); }
   G.saveTimer -= dt;
@@ -1858,12 +1948,33 @@ function updateHud(){
     $('families').textContent = `families ${[...fams].map(f=>FAMILIES[f].glyph).join(' ')} ${fams.size}/${familyCap()}`;
   }
   const curseIcons = G.picks.flatMap(p=>(p.curses||[]).map(()=>'☠'));
-  $('curses').textContent = curseIcons.length ? `curses ${curseIcons.join('')}` : '';
+  const pityPips = '◆'.repeat(Math.min(6, Math.floor(G.pity||0))) + '◇'.repeat(Math.max(0, 3-Math.min(3,Math.floor(G.pity||0))));
+  $('curses').textContent = [curseIcons.length?`curses ${curseIcons.join('')}`:'',
+    `pity ${pityPips}`, G.sacrificeStacks?`⚄×${G.sacrificeStacks}`:''].filter(Boolean).join(' · ');
   $('setbonus').textContent = Object.entries(G.setsActive)
     .map(([id,tier])=>`${SET_BONUSES.find(s=>s.id===id).name.split(' (')[0]}${tier>=2?'★':''}`).join(' · ');
 }
 // full build view lives in the pause menu (oz round 2): the play field shows
 // upgrades only through their visible effects + the orb cooldown shelf.
+function scalingNote(id){
+  // live current value for scaling passives (pause view; card states source)
+  const e = effStats();
+  switch(id){
+    case 'bloodlust': return `now: +${Math.round(Math.min(S.killCap, S.killScale*G.kills/100)*100)}% damage (${G.kills} kills)`;
+    case 'longgame': return `now: +${Math.round(S.timeScale*(G.t/60)*100)}% damage (${fmtTime(G.t)} survived)`;
+    case 'desperation': return `now: +${Math.round(S.despScale*(1-G.fw/Math.max(1,G.fwMax))*100)}% damage (firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)})`;
+    case 'crowd': return `now: +${Math.round(Math.min(S.crowdCap, S.crowdScale*G.enemies.length)*100)}% damage (${G.enemies.length} enemies)`;
+    case 'attunement': { const p=Object.values(elementPoints()).sort((a,b)=>b-a);
+      return `now: statuses +${Math.round(S.attuneStatus*((p[0]||0)+(S.attuneSecond?(p[1]||0):0))*100)}% (deepest ${p[0]||0} pts)`; }
+    case 'harvest': return `now: ${G.kills % (S.harvestEvery||25)}/${S.harvestEvery||25} kills to next nova`;
+    case 'loadeddice': return `now: sacrifice ×${G.sacrificeStacks||0}, pity ${Math.floor(G.pity||0)}`;
+    case 'meditation': return `now: still ${G.stillTime.toFixed(1)}s${G.stillTime*S.meditateRate>=2?' — meditating':''}`;
+    case 'fortress': return `now: armor cap ${Math.round(S.armorCap)}, held ${Math.floor(G.armor)}`;
+    case 'rainbow': return `now: ${Object.keys(elementPoints()).filter(k=>elementPoints()[k]>0).length} distinct elements`;
+    case 'monoculture': return `now: deepest element ${Math.max(0,...Object.values(elementPoints()))} pts`;
+    default: return '';
+  }
+}
 function renderPauseBuild(){
   if (!G) return;
   const tagLine = d => [d.rarity, d.family?FAMILIES[d.family].name:'generic',
@@ -1887,15 +1998,17 @@ function renderPauseBuild(){
       return c?`<div class="curse">☠ ${c.text}</div>`:'';
     }).join('');
     const reqLine = d.requires ? `<div class="dim">requires: ${d.requires.label} ✓</div>` : '';
+    const scaleLine = scalingNote(d.id) ? `<div>${scalingNote(d.id)}</div>` : '';
     const nowLine = d.secret ? '<div>???</div>'
       : `<div>now: ${levelDeltaText(d, pick.lvl)}</div>
          <div class="dim">next: ${levelDeltaText(d, pick.lvl+1)}</div>`;
     return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${pick.lvl}
-      <div class="dim">${tagLine(d)}</div>${reqLine}${nowLine}${extra}</li>`;
+      <div class="dim">${tagLine(d)}</div>${reqLine}${nowLine}${scaleLine}${extra}</li>`;
   }).join('') || '<li class="dim">none yet — level up and pick</li>';
   const fams = familiesTouched();
   const famLine = fams.size
     ? [...fams].map(f=>`${FAMILIES[f].glyph} ${FAMILIES[f].name}`).join(' · ') + ` (${fams.size}/${familyCap()})`
+      + '<ul>' + [...fams].map(f=>`<li class="dim">${FAMILIES[f].glyph} ${FAMILIES[f].verb||''}</li>`).join('') + '</ul>'
     : 'none yet';
   const pts = elementPoints();
   const ptsLine = Object.entries(pts).filter(([,v])=>v>0)
@@ -1988,9 +2101,15 @@ function renderOffers(offers){
   $('btn-reroll').disabled = G.rerolls<=0;
   $('btn-skip').textContent = S.noRepair ? 'skip (repair disabled by curse)' : 'skip → repair firewall +18%';
 }
-$('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
+$('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; if (S.diceReroll) G.pity += 1; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
 $('btn-skip').onclick = () => {
   declineOfferedUltimates();
+  if (S.loadedDice){ // sacrifice a pick to load the next offers
+    G.sacrificeStacks = (G.sacrificeStacks||0) + 1;
+    G.pity += 3; G.guaranteedRare = true;
+    banner(`⚄ sacrifice ×${G.sacrificeStacks}: next offers loaded rare+`);
+    if (S.diceRepair) gainFw(G.fwMax*0.10);
+  }
   if (!S.noRepair) gainFw(G.fwMax*0.18);
   G.levelup = false; hideScreens();
   if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
@@ -2043,6 +2162,7 @@ function renderCodex(){
     <div><h3>endings</h3><ul>${ult}</ul></div>
     <div><h3>set bonuses</h3><ul>${sets}</ul></div>
     <div><h3>cursed observations</h3><ul>${cursed}</ul></div>
+    <div><h3>chaos</h3><ul><li>✳ chaos counts as every element at half points for set bonuses, and rolls its element per hit.</li></ul></div>
     <div><h3>themes</h3><ul>${THEMES.map(t=>`<li class="${themeUnlocked(t.id)?'':'locked'}">${themeUnlocked(t.id)?`${t.glyph} ${t.name}${settings.theme===t.id?' · active':''}`:'???'}</li>`).join('')}</ul></div>
     <div><h3>secret line</h3><ul><li class="${codex.secret?'':'locked'}">${codex.secret?`??? reached tier ${codex.secret}`:'???'}</li></ul></div>
     <div><h3>record</h3><ul><li>runs: ${codex.runs}</li>

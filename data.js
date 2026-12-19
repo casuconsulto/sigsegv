@@ -103,17 +103,17 @@ function rarityWeights(t, luck, pity) {
 }
 
 const FAMILIES = {
-  kinetic: { glyph: '➤', name: 'kinetic' },
-  pyro:    { glyph: '🜂', name: 'pyro' },
-  verdant: { glyph: '木', name: 'verdant' },
-  void:    { glyph: '∅', name: 'void' },
-  aegis:   { glyph: '⬡', name: 'aegis (shield/block)' },
-  venom:   { glyph: '☠', name: 'venom' },
-  lumen:   { glyph: '☀', name: 'lumen (holy)' },
-  umbral:  { glyph: '☾', name: 'umbral (dark)' },
-  rime:    { glyph: '❄', name: 'rime (frost)' },
-  storm:   { glyph: '⚡', name: 'storm (lightning/air)' },
-  terra:   { glyph: '🜃', name: 'terra (earth/metal)' },
+  kinetic: { glyph: '➤', name: 'kinetic', verb:'verb: momentum — damage scales with ball speed' },
+  pyro:    { glyph: '🜂', name: 'pyro', verb:'verb: ignite — burn spreads and pops' },
+  verdant: { glyph: '木', name: 'verdant', verb:'verb: root — slows and drags the horde' },
+  void:    { glyph: '∅', name: 'void', verb:'verb: delete — pierces, strips, nullifies' },
+  aegis:   { glyph: '⬡', name: 'aegis (shield/block)', verb:'verb: fortify — armor, block, thorns' },
+  venom:   { glyph: '☠', name: 'venom', verb:'verb: drain — poison and vampire transfer' },
+  lumen:   { glyph: '☀', name: 'lumen (holy)', verb:'verb: cleanse — strips affixes, repairs' },
+  umbral:  { glyph: '☾', name: 'umbral (dark)', verb:'verb: curse — stacks amplify everything' },
+  rime:    { glyph: '❄', name: 'rime (frost)', verb:'verb: chill — slows toward frozen' },
+  storm:   { glyph: '⚡', name: 'storm (lightning/air)', verb:'verb: arc — chain lightning and knockback' },
+  terra:   { glyph: '🜃', name: 'terra (earth/metal)', verb:'verb: slam — knockback, shred, magnet' },
 };
 
 // aoe is a tag with a mode (oz 2026-12-18): behavior:'aoe' + aoe:{mode,element}.
@@ -238,7 +238,7 @@ const ORBS = [
     provides:['chaos'],
     tags:{ element:'chaos', behavior:'bounce', effect:'chaos', trigger:'on-hit' },
     dmg:9, cooldown:1.1, speed:420, radius:8, hits:5,
-    desc:'rolls its element on every hit. the glyph above it is what it is right now.',
+    desc:'rolls its element on every hit. the glyph above it is what it is right now. chaos counts as every element at half points for set bonuses.',
     visual:'star orb, element glyph flickers above it each hit' },
   { id:'fireburst', name:'fireburst', kind:'orb', rarity:'uncommon', family:'pyro',
     provides:['burn'], aoe:{ mode:'burst', element:'fire', radius:62 },
@@ -612,6 +612,149 @@ const PASSIVES = [
     apply:(s,g,lvl)=>{ if(lvl===1)s.seismic+=10; else if(lvl===2)s.seismic*=1.8;
       else if(lvl===3)s.knockbackMul*=1.5; else if(lvl===4)s.seismicSlow=true;
       else if(lvl===5)s.seismicChain=true; else s.seismic*=1.5; } },
+{ id:'harvest', name:'harvest', kind:'passive', rarity:'uncommon', family:'verdant',
+    tags:{ element:'wood', trigger:'on-kill', scaling:'kills' },
+    desc:'every 25 kills, a harvest nova reaps the field. scales with kills.',
+    visual:'kill counter pips under launcher, 木 nova ring on trigger',
+    levels:['every 25 kills: nova damages everything near the firewall',
+      'nova every 20 kills, hits harder','nova also roots survivors',
+      'nova every 15 kills','harvest also repairs firewall per nova'],
+    beyond:'nova damage +50%',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.harvestEvery=25;s.harvestDmg=14;}
+      else if(lvl===2){s.harvestEvery=20;s.harvestDmg*=1.6;}
+      else if(lvl===3)s.harvestRoot=true;
+      else if(lvl===4)s.harvestEvery=15;
+      else if(lvl===5)s.harvestRepair=6; else s.harvestDmg*=1.5; } },
+  { id:'backfire', name:'backfire', kind:'passive', rarity:'rare', family:'pyro',
+    tags:{ element:'fire', trigger:'on-breach', defense:'thorns' },
+    desc:'when the horde breaches the firewall, it backfires in their faces.',
+    visual:'✸ blast ring at every impact point',
+    levels:['impacts blast nearby enemies','blast radius +50%, hits harder',
+      'blasts ignite','blasts also knock back','breach blasts repair a little armor'],
+    beyond:'blast damage +50%',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.backfireDmg=12;s.backfireRadius=70;}
+      else if(lvl===2){s.backfireRadius*=1.5;s.backfireDmg*=1.6;}
+      else if(lvl===3)s.backfireIgnite=true;
+      else if(lvl===4)s.backfireKb=true;
+      else if(lvl===5)s.backfireArmor=3; else s.backfireDmg*=1.5; } },
+  { id:'ascension', name:'ascension', kind:'passive', rarity:'uncommon', family:'lumen',
+    tags:{ element:'holy', trigger:'on-level', scaling:'level' },
+    desc:'leveling up bursts with light and grants armor. scales with level.',
+    visual:'✚ ring expands from the launcher on level-up',
+    levels:['level-up: light burst + 10 armor','burst hits harder, +15 armor',
+      'burst cleanses affixes','level-up also repairs firewall',
+      'burst scales with level, huge radius'],
+    beyond:'burst damage +50%',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.ascendDmg=16;s.ascendArmor=10;}
+      else if(lvl===2){s.ascendDmg*=1.6;s.ascendArmor=15;}
+      else if(lvl===3)s.ascendCleanse=true;
+      else if(lvl===4)s.ascendRepair=8;
+      else if(lvl===5)s.ascendScale=true; else s.ascendDmg*=1.5; } },
+  { id:'meditation', name:'meditation', kind:'passive', rarity:'rare', family:'aegis',
+    tags:{ element:'shield', trigger:'while-still', scaling:'stillness' },
+    desc:'while still, damage and xp grow. stillness is a weapon you earn.',
+    visual:'concentric rings tighten around the launcher while still',
+    levels:['while still 2s+: +30% damage','still damage +20%, +20% xp while still',
+      'stillness builds twice as fast','while still: cooldowns -20%',
+      'deep still: +60% damage, orbs 20% bigger'],
+    beyond:'still damage +20%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.meditateDmg=0.30;
+      else if(lvl===2){s.meditateDmg+=0.20;s.meditateXp=0.20;}
+      else if(lvl===3)s.meditateRate=2;
+      else if(lvl===4)s.meditateCd=0.20;
+      else if(lvl===5){s.meditateDmg+=0.60;} else s.meditateDmg+=0.20; } },
+  { id:'hexres', name:'hex resonance', kind:'passive', rarity:'rare', family:'umbral',
+    requires:{ effect:'curse', label:'curse source (e.g. umbra orb)' },
+    tags:{ element:'dark', trigger:'on-curse-stack', effect:'curse' },
+    desc:'applying a curse stack resonates: cursed enemies pulse damage.',
+    visual:'☾ ripple from each newly cursed enemy',
+    levels:['cursing an enemy pulses damage to it and neighbors',
+      'pulse hits harder, wider','pulse can curse a neighbor too',
+      'cursed enemies pulse every few seconds on their own',
+      'resonance scales with total curse stacks on field'],
+    beyond:'pulse damage +50%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.hexPulse=8;
+      else if(lvl===2)s.hexPulse*=1.7;
+      else if(lvl===3)s.hexSpread=true;
+      else if(lvl===4)s.hexTick=true;
+      else if(lvl===5)s.hexScale=true; else s.hexPulse*=1.5; } },
+  { id:'bloodlust', name:'bloodlust', kind:'passive', rarity:'uncommon', family:'venom',
+    tags:{ element:'poison', scaling:'kills', trigger:'on-kill' },
+    desc:'scales with kills: +4% damage per 100 kills (cap +120%).',
+    visual:'☠ counter grows beside the kill count',
+    levels:['+4% damage per 100 kills (cap +120%)','+3% more per 100 kills',
+      'cap rises to +200%','kills also grant brief speed','+4% more per 100 kills, cap +300%'],
+    beyond:'+2% per 100 kills',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.killScale=0.04;s.killCap=1.2;}
+      else if(lvl===2)s.killScale+=0.03;
+      else if(lvl===3)s.killCap=2.0;
+      else if(lvl===4)s.killSpeed=true;
+      else if(lvl===5){s.killScale+=0.04;s.killCap=3.0;} else s.killScale+=0.02; } },
+  { id:'longgame', name:'the long game', kind:'passive', rarity:'rare', family:'void',
+    tags:{ element:'void', scaling:'time', trigger:'periodic' },
+    desc:'scales with run time: +6% damage per minute survived.',
+    visual:'∅ clock ring fills around the launcher each minute',
+    levels:['+6% damage per minute survived','+4% more per minute',
+      'cooldowns -2% per minute (cap -30%)','+6% more per minute',
+      'past 10 minutes: damage doubles again'],
+    beyond:'+4% per minute',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.timeScale=0.06;
+      else if(lvl===2)s.timeScale+=0.04;
+      else if(lvl===3)s.timeCd=0.02;
+      else if(lvl===4)s.timeScale+=0.06;
+      else if(lvl===5)s.timeDouble=true; else s.timeScale+=0.04; } },
+  { id:'desperation', name:'desperation', kind:'passive', rarity:'rare', family:'pyro',
+    tags:{ element:'fire', scaling:'missing-hp', trigger:'periodic' },
+    desc:'scales with missing firewall hp: the worse it looks, the harder you hit.',
+    visual:'firewall flames grow as hp drops',
+    levels:['+50% damage at zero firewall hp, scaling with missing hp',
+      '+40% more at zero hp','cooldowns faster as hp drops',
+      'impacts below 30% hp knock back hard','at zero-ish hp: crits everywhere'],
+    beyond:'+30% more at zero hp',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.despScale=0.5;
+      else if(lvl===2)s.despScale+=0.4;
+      else if(lvl===3)s.despCd=0.25;
+      else if(lvl===4)s.despKb=true;
+      else if(lvl===5)s.despCrit=0.25; else s.despScale+=0.3; } },
+  { id:'crowd', name:'crowd control', kind:'passive', rarity:'uncommon', family:'storm',
+    tags:{ element:'air', scaling:'enemy-count', trigger:'periodic' },
+    desc:'scales with enemy count: +1.5% damage per enemy on field (cap +90%).',
+    visual:'spiral glyphs multiply with the crowd',
+    levels:['+1.5% damage per enemy on field (cap +90%)','+1% more per enemy',
+      'cap rises to +150%','orbs 1% bigger per 10 enemies','+1.5% more per enemy, cap +240%'],
+    beyond:'+0.8% per enemy',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.crowdScale=0.015;s.crowdCap=0.9;}
+      else if(lvl===2)s.crowdScale+=0.01;
+      else if(lvl===3)s.crowdCap=1.5;
+      else if(lvl===4)s.crowdSize=true;
+      else if(lvl===5){s.crowdScale+=0.015;s.crowdCap=2.4;} else s.crowdScale+=0.008; } },
+  { id:'attunement', name:'attunement', kind:'passive', rarity:'epic', family:null,
+    tags:{ element:'neutral', scaling:'element-points', trigger:'periodic' },
+    desc:'scales with element points: statuses +6% per point in your deepest element.',
+    visual:'deepest element glyph rings the launcher, size = points',
+    levels:['statuses +6% per deepest-element point','+4% more per point',
+      'deepest element damage +3% per point','+5% more status per point',
+      'attunement also counts second-deepest element'],
+    beyond:'+3% status per point',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.attuneStatus=0.06;
+      else if(lvl===2)s.attuneStatus+=0.04;
+      else if(lvl===3)s.attuneDmg=0.03;
+      else if(lvl===4)s.attuneStatus+=0.05;
+      else if(lvl===5)s.attuneSecond=true; else s.attuneStatus+=0.03; } },
+  { id:'loadeddice', name:'loaded dice', kind:'passive', rarity:'epic', family:null,
+    tags:{ element:'neutral', scaling:'luck', trigger:'on-skip' },
+    desc:'luck as a verb: sacrifice a pick (skip) to load the next offers rare+.',
+    visual:'⚄ dice glyphs by the pity meter; sacrifice stacks shown',
+    levels:['skipping a pick: next offers guaranteed rare+, +3 pity',
+      'rerolling also loads +1 pity','+3 luck; sacrifice stacks give +5% damage each',
+      'skipping also repairs firewall +10%','sacrifice stacks never decay, +2 luck each'],
+    beyond:'+2 luck',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.loadedDice=true;
+      else if(lvl===2)s.diceReroll=true;
+      else if(lvl===3){s.luck+=3;s.diceDmg=0.05;}
+      else if(lvl===4)s.diceRepair=true;
+      else if(lvl===5)s.diceLuckPer=2; else s.luck+=2; } },
+
 ];
 
 // anomalous: game-breaking power, curses rolled per offer from a themed pool,
