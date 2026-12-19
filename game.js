@@ -66,7 +66,10 @@ function baseStats(){
     canopySurge:false, canopyBlockExplode:false, gcEliteArmor:0, gcOverflow:false, gcReroll:false,
     pactRepair:0, prismSplash:false,
     noRepair:false, hordeSpeedMul:1, orbOffline:false, ducks:0, armorRegen:0,
-    aimDeviationDeg:0 }; // curse-only: baseline shots go straight down (oz)
+    aimDeviationDeg:0, twinEvery:0, twinBonus:0, knockbackBonus:0, knockbackMul:1,
+    knockbackSlow:false, knockbackSplash:false, chainBonus:0, chainDmgMul:1, chainRangeMul:1,
+    chainRejump:false, skyBolt:false, chillVuln:0, chillTimeMul:1, freezeChance:0, shatter:false,
+    seismic:0, seismicSlow:false, seismicChain:false };
 }
 function newRun(resume){
   G = {
@@ -336,7 +339,7 @@ function spawnEnemy(force){
     let total = types.reduce((a,e)=>a+e.weight,0), r = Math.random()*total;
     for (const e of types){ r-=e.weight; if(r<=0){ def=e; break; } def=e; }
   }
-  const affinities = ['neutral','neutral','fire','wood','void','poison','shield','holy','dark'];
+  const affinities = ['neutral','neutral','fire','wood','void','poison','shield','holy','dark','frost','earth','metal','lightning','air','chaos'];
   const affinity = def.forceAffinity || (t<40 ? 'neutral' : choice(affinities));
   // horde catches up compositionally (oz balance goal): gentle early ramp,
   // quadratic late escalation so qualitative leveling can't outrun it forever
@@ -399,7 +402,11 @@ function fireOrb(def, fromX, fromY, ghost, opts={}){
   const critMul = checksumCrit ? S.checksumMul : 2;
   if (checksumCrit && S.checksumRefund)
     for (const id of Object.keys(G.orbTimers)) G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.checksumRefund);
-  const count = opts.count || mods.count;
+  let count = opts.count || mods.count;
+  if (!opts.count){ // fork() twin cast
+    count += S.twinBonus||0;
+    if (S.twinEvery && G.fireCount % S.twinEvery === 0) count += 1;
+  }
   const sp = def.speed * tuning.orbSpeed * mods.speedMul * S.orbSpeedMul;
   for (let i=0;i<count;i++){
     // oz ruling: balls shoot straight down. steering moves the launcher,
@@ -428,6 +435,8 @@ function damageEnemy(en, amount, element, opts={}){
   if (element==='holy' && G.setsActive.dawn && (en.affinity==='dark'||en.affinity==='void')) dmg *= 1.4;
   if (S.execute && en.hp < en.maxHp*0.2) dmg *= 1 + S.execute;
   if (S.rootedVuln && en.slow>0) dmg *= 1 + S.rootedVuln;
+  if (S.chillVuln && en.chill>0) dmg *= 1 + S.chillVuln;
+  if (S.shatter && en.frozen>0) dmg *= 1.8;
   if (S.prismSplash && opts.crit) dmg *= 1.3;
   if (en.affinity==='shield' && element!=='poison' && element!=='void') dmg *= 0.55;
   if (G.setsActive.kindling>=2 && en.burn>0) dmg *= 1.25;
@@ -529,7 +538,7 @@ function gainFw(n){ if (n>0) G.fw = clamp(G.fw + n*gainMul(), 0, G.fwMax); }
 function gainArmor(n){ if (n>0) G.armor = clamp(G.armor + n*gainMul(), 0, S.armorCap); }
 function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   const fwBefore = G.fw, armorBefore = G.armor;
-  let dmg = amount * (S.impactMul||1);
+  let dmg = amount * (S.impactMul||1) * (G.setsActive.terra ? 0.85 : 1);
   // attunement: deep element points resist that affinity's chewing (spec §3)
   const pts = elementPoints();
   if (element && pts[element]) dmg *= clamp(1 - pts[element]*0.012, 0.6, 1);
@@ -1078,6 +1087,31 @@ function update(dt){
       if (zd.active>0 && Math.abs(b.x - zd.x*W) < 44){ zd.meter += 1 + S.zeroDayBonus; burst(b.x, H-30, 'neutral', 6); }
       if (b.def.tags.behavior!=='boomerang') b.life = 0;
     }
+    if (b.def.magnet){ // lodestone: drag enemies toward the orb, visibly
+      const mr = b.def.magnet * (b.lvl>=2?1.4:1);
+      for (const en of G.enemies){
+        if (en.dead) continue;
+        const dx=b.x-en.x, dy=b.y-en.y, dd=Math.hypot(dx,dy);
+        if (dd>10 && dd<mr){ en.x += dx/dd*55*dt; if (dy>0) en.y += dy/dd*30*dt; // never drag horde up to firewall
+          if (b.lvl>=5){ en.slow=Math.max(en.slow,0.4); en.slowPct=Math.max(en.slowPct,0.3); } }
+      }
+    }
+    if (b.def.aoe?.mode==='aura'){ // orb-carried aura (glacier chill ring)
+      b.auraT = (b.auraT||0) - dt;
+      if (b.auraT<=0){ b.auraT = 0.3;
+        const ar = b.def.aoe.radius * (b.lvl>=2?1.3:1);
+        for (const en of G.enemies){
+          if (en.dead || Math.hypot(en.x-b.x,en.y-b.y) > ar+en.r) continue;
+          damageEnemy(en, 2.2*e.dmgMul, b.def.aoe.element, { quiet:true });
+          if (!en.dead && b.def.aoe.element==='frost'){
+            en.chill = Math.max(en.chill||0, 1.2);
+            en.slow = Math.max(en.slow, 1.2);
+            en.slowPct = Math.max(en.slowPct, 0.35);
+            if ((b.lvl>=5) && Math.random()<0.10) en.frozen = Math.max(en.frozen||0, 0.8);
+          }
+        }
+      }
+    }
     // glyph runes (boss mechanic)
     for (const gl of G.glyphs){
       if (Math.hypot(b.x-gl.x,b.y-gl.y) < b.r+gl.r){
@@ -1095,8 +1129,14 @@ function update(dt){
         if (G.t-last < 0.22) continue;
         b.hitCd.set(en, G.t);
         const def = b.def;
-        // searing area: every orb gains fire type (collision element + ignite)
-        damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage, S.searing?'fire':def.tags.element,
+        if (def.tags.element==='chaos'){ // rolls element per hit; glyph shows current roll
+          const rollable = ['fire','wood','void','poison','holy','dark','frost','earth','metal','lightning','air'];
+          b.rolled = choice(rollable);
+          if (b.lvl>=2){ const r2 = choice(rollable);
+            if ((AFFINITY[r2][en.affinity]||1) > (AFFINITY[b.rolled][en.affinity]||1)) b.rolled = r2; }
+        }
+        const hitEl = S.searing ? 'fire' : (b.rolled || def.tags.element);
+        damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage, hitEl,
           { crit:b.crit, vampirePct:(def.vampirePct||0)*b.mods.effectMul, deleteArmor:def.id==='nullshard'&&b.lvl>=5 });
         if (S.searing && !en.dead && def.tags.effect!=='burn') igniteEnemy(en, 0.8);
         const statusMul = b.mods.effectMul * (S.monoStatusMul && def.tags.element===deepestElement() ? S.monoStatusMul : 1);
@@ -1144,6 +1184,89 @@ function update(dt){
           applyCurse(en, b.lvl>=3?2:1, b.lvl);
         if (S.tithe && !en.dead && Math.random() < S.titheCurseChance)
           applyCurse(en, 1, 1);
+        // --- content wave hit effects (data-driven fields) ---
+        if (!en.dead && (def.tags.effect==='chill' || (def.id==='gust' && b.lvl>=5))){
+          const rime = G.setsActive.rime ? 1.4 : 1;
+          en.chill = Math.max(en.chill||0, (def.slowTime||1.5)*S.chillTimeMul*statusMul);
+          en.slow = Math.max(en.slow, (def.slowTime||1.5)*S.chillTimeMul);
+          en.slowPct = Math.max(en.slowPct, clamp((def.slowPct||0.3)*rime*Math.sqrt(statusMul),0,0.85));
+          const fz = S.freezeChance + (G.setsActive.rime>=2?0.12:0) + (def.id==='frostbite'&&b.lvl>=5?0.15:0);
+          if (fz && Math.random()<fz){ en.frozen = Math.max(en.frozen||0, 1);
+            addText(en.x, en.y-en.r-8, '❄ frozen', elColor('frost')); }
+        }
+        const kb = ((def.knockback||0) + S.knockbackBonus) * S.knockbackMul;
+        if (!en.dead && kb>0){
+          const shove = (o, amt) => { o.kbVy = Math.max(o.kbVy||0, amt/clamp(o.r/16,0.7,2.6));
+            o.y += amt*0.06; if (S.knockbackSlow){ o.slow=Math.max(o.slow,1.2); o.slowPct=Math.max(o.slowPct,0.35); } };
+          shove(en, kb);
+          if (S.knockbackSplash) for (const o of G.enemies)
+            if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<70) shove(o, kb*0.6);
+          if (S.seismic || (def.id==='boulder' && b.lvl>=5)){
+            const slam = (S.seismic||10) * e.dmgMul;
+            burst(en.x, en.y, 'earth', 8);
+            for (const o of G.enemies)
+              if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<(S.seismic&&b.lvl>=2?84:64)){
+                damageEnemy(o, slam, 'earth');
+                if (S.seismicSlow && !o.dead){ o.slow=Math.max(o.slow,1.4); o.slowPct=Math.max(o.slowPct,0.4); }
+                if (S.seismicChain && !o.dead) o.kbVy = Math.max(o.kbVy||0, 90);
+              }
+          }
+        }
+        if (!en.dead && def.shred){
+          const amt = def.shred*statusMul;
+          if (def.id==='shrapnel' && b.lvl>=5) en.armor = 0;
+          else en.armor = Math.max(0, en.armor - amt);
+          if (amt>=4) addText(en.x, en.y-en.r-8, '金 shred', elColor('metal'));
+        }
+        if (!en.dead && def.chain){
+          let targets = def.chain + (b.lvl>=2?1:0) + S.chainBonus + (G.setsActive.storm?1:0);
+          const range = 120*S.chainRangeMul;
+          let from = en; const hitSet = new Set([en]);
+          const arcDmg = b.dmg*0.6*e.dmgMul*S.chainDmgMul*(G.setsActive.storm>=2?1.8:1);
+          while (targets-- > 0){
+            let best=null, bd=range;
+            for (const o of G.enemies){ if (o.dead||hitSet.has(o)) continue;
+              const dd=Math.hypot(o.x-from.x,o.y-from.y); if (dd<bd){ bd=dd; best=o; } }
+            if (!best) break;
+            hitSet.add(best);
+            G.particles.push({kind:'arc', x:from.x, y:from.y, tx:best.x, ty:best.y, life:0.18, max:0.18, element:'lightning'});
+            damageEnemy(best, arcDmg, 'lightning');
+            from = best;
+          }
+          if ((S.chainRejump || (def.id==='tesla'&&b.lvl>=5)) && !en.dead)
+            damageEnemy(en, arcDmg*0.5, 'lightning');
+          if (S.skyBolt && G.fireCount%5===0 && G.enemies.length){
+            const c = G.enemies.reduce((a,o)=>o.dead?a:(a&&a.y<o.y?a:o), null);
+            if (c){ G.particles.push({kind:'arc', x:c.x, y:firewallY(), tx:c.x, ty:c.y, life:0.25, max:0.25, element:'lightning'});
+              addText(c.x, c.y-c.r-12, '⚡', elColor('lightning'), true);
+              for (const o of G.enemies) if (!o.dead && Math.hypot(o.x-c.x,o.y-c.y)<80)
+                damageEnemy(o, 20*e.dmgMul, 'lightning'); }
+          }
+        }
+        if (def.explode && !b.exploded){
+          b.exploded = true;
+          const pr = (def.aoe?.radius||62) * (b.lvl>=2?1.3:1);
+          burst(b.x, b.y, 'fire', 20);
+          addText(b.x, b.y-14, '✸', elColor('fire'), true);
+          for (const o of G.enemies){
+            if (o.dead || Math.hypot(o.x-b.x,o.y-b.y) > pr+o.r) continue;
+            damageEnemy(o, def.explode*(b.lvl>=3?1.6:1)*e.dmgMul, 'fire');
+            if (!o.dead){ o.burn=Math.max(o.burn,def.burnTime); o.burnDps=Math.max(o.burnDps,def.burnDps*e.burnMul); }
+          }
+          if (def.id==='fireburst' && b.lvl>=5 && (G.zones=G.zones||[]).length<24)
+            G.zones.push({x:b.x,y:b.y,r:46,life:2.5,dps:8,element:'fire',max:2.5});
+        }
+        if (def.split && !b.splitDone){
+          b.splitDone = true;
+          const n = def.split + (b.lvl>=5?1:0);
+          for (let i=0;i<n;i++){
+            const child = Object.assign({}, b, { x:b.x+(i-(n-1)/2)*18, y:b.y+6,
+              vx:(i-(n-1)/2)*90, vy:Math.abs(b.vy)*0.7, r:b.r*0.7, hitsLeft:3,
+              hitCd:new Map(), trail:[], splitDone:true, life:4 });
+            G.balls.push(child);
+          }
+          addText(b.x, b.y-14, '木 split', elColor('wood'));
+        }
         if (S.napalm && S.poolOnHit && b.hitsLeft<=1 && !b.poolDropped
             && (def.tags.element==='fire' || S.searing)){
           b.poolDropped = true;
@@ -1190,7 +1313,9 @@ function update(dt){
     const regen = en.affixes.find(a=>a.regen);
     if (regen) en.hp = Math.min(en.maxHp, en.hp + regen.regen*dt);
     en.slow = Math.max(0, en.slow-dt); if (en.slow===0) en.slowPct=0;
-    const speedMul = (frozen?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
+    en.chill = Math.max(0, (en.chill||0)-dt);
+    en.frozen = Math.max(0, (en.frozen||0)-dt);
+    const speedMul = (frozen||en.frozen>0?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
       * ((G.orbsOwned.umbra>=5 && en.curseStacks) ? Math.max(0.45, 1-en.curseStacks*0.03) : 1)
       * S.hordeSpeedMul * tuning.enemySpeed;
     if (S.rootDrag && en.slow>0 && en.y < firewallY()+150) en.y += 14*dt;
@@ -1261,6 +1386,7 @@ function update(dt){
   G.stillTime = Math.abs(G.launcherVX)<4 ? G.stillTime+dt
     : (S.stillDecay ? Math.max(0, G.stillTime-dt*1.5) : 0);
   if (S.armorRegen) gainArmor(S.armorRegen * (S.canopySurge && G.armor<1 ? 3 : 1) * dt);
+  if (G.setsActive.terra>=2) gainArmor(1.5*dt);
   checkUltimates(dt);
   if (G.pendingLevelups>0 && !G.ending){ G.pendingLevelups--; openLevelup(); }
   G.saveTimer -= dt;
@@ -1325,6 +1451,14 @@ function drawShape(shape,x,y,r,fill,stroke){
     ctx.quadraticCurveTo(x+r*0.55,y,x+Math.cos(Math.PI*0.35)*r,y+Math.sin(Math.PI*0.35)*r);
     ctx.closePath();
   }
+  else if (shape==='snow'){ for(let i=0;i<3;i++){ const a=i*Math.PI/3;
+      ctx.moveTo(x-Math.cos(a)*r,y-Math.sin(a)*r); ctx.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r); } }
+  else if (shape==='diamond'){ ctx.moveTo(x,y-r); ctx.lineTo(x+r*0.75,y); ctx.lineTo(x,y+r); ctx.lineTo(x-r*0.75,y); ctx.closePath(); }
+  else if (shape==='bolt'){ ctx.moveTo(x+r*0.3,y-r); ctx.lineTo(x-r*0.55,y+r*0.15); ctx.lineTo(x,y+r*0.15);
+    ctx.lineTo(x-r*0.3,y+r); ctx.lineTo(x+r*0.55,y-r*0.15); ctx.lineTo(x,y-r*0.15); ctx.closePath(); }
+  else if (shape==='swirl'){ ctx.arc(x,y,r,0.3,4.6); ctx.arc(x,y,r*0.55,4.6,0.3,true); }
+  else if (shape==='star'){ for(let i=0;i<10;i++){ const a=-Math.PI/2+i*Math.PI/5, rr=i%2?r*0.45:r;
+      const px=x+Math.cos(a)*rr, py=y+Math.sin(a)*rr; i?ctx.lineTo(px,py):ctx.moveTo(px,py); } ctx.closePath(); }
   else if (shape==='dart'){ ctx.moveTo(x,y-r); ctx.lineTo(x+r*0.7,y+r); ctx.lineTo(x-r*0.7,y+r); ctx.closePath(); }
   else ctx.arc(x,y,r,0,7);
   if (fill){ ctx.fillStyle=fill; ctx.fill(); }
@@ -1522,6 +1656,10 @@ function render(){
     if (en.curseStacks){ ctx.fillStyle=elColor('dark'); ctx.font='bold 12px monospace'; ctx.textAlign='center';
       ctx.fillText(`☾×${en.curseStacks}`, en.x, en.y-en.r-14-(en.affixes.length?13:0)); }
     if (en.burn>0) drawShape('triangle', en.x-en.r, en.y-en.r, 6, elColor('fire'));
+    if (en.chill>0){ ctx.fillStyle=elColor('frost'); ctx.font='13px monospace'; ctx.textAlign='center';
+      ctx.fillText(en.frozen>0?'❄❄':'❄', en.x+en.r, en.y-en.r); }
+    if (en.frozen>0){ ctx.strokeStyle=elColor('frost'); ctx.lineWidth=2; ctx.setLineDash([2,3]);
+      ctx.strokeRect(en.x-en.r-3, en.y-en.r-3, (en.r+3)*2, (en.r+3)*2); ctx.setLineDash([]); }
     if (en.venom>0) drawShape('droplet', en.x+en.r, en.y-en.r, 6, elColor('poison'));
     if (en.slow>0){ ctx.strokeStyle=elColor('wood'); ctx.lineWidth=2;
       ctx.beginPath(); ctx.moveTo(en.x-en.r,en.y+en.r); ctx.lineTo(en.x,en.y+en.r+10);
@@ -1569,6 +1707,16 @@ function render(){
       ctx.beginPath(); b.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.stroke(); ctx.globalAlpha=1; }
     ctx.globalAlpha = b.ghost?0.55:1;
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
+    if (b.def.aoe?.mode==='aura'){ const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
+      ctx.strokeStyle=elColor(b.def.aoe.element); ctx.lineWidth=2; ctx.setLineDash([6,5]);
+      ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle=elColor(b.def.aoe.element); ctx.font='13px monospace'; ctx.textAlign='center';
+      ctx.fillText(ELEMENTS[b.def.aoe.element].glyph, b.x, b.y-ar-4); }
+    if (b.def.magnet){ const mr=b.def.magnet*(b.lvl>=2?1.4:1);
+      ctx.strokeStyle=elColor('metal'); ctx.lineWidth=1.5; ctx.setLineDash([3,6]);
+      ctx.beginPath(); ctx.arc(b.x,b.y,mr,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    if (el==='chaos'){ ctx.fillStyle=elColor(b.rolled||'chaos'); ctx.font='bold 14px monospace'; ctx.textAlign='center';
+      ctx.fillText(ELEMENTS[b.rolled||'chaos'].glyph, b.x, b.y-b.r-5); }
     if (S.searing && el!=='fire') // fire type marker on converted orbs
       drawShape('triangle', b.x, b.y-b.r-5, 4.5, elColor('fire'));
     if (b.crit){ ctx.fillStyle='#ffd24d'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
@@ -1579,6 +1727,10 @@ function render(){
   for (const p of G.particles){
     if (p.kind==='tether'){ ctx.strokeStyle=elColor('poison'); ctx.globalAlpha=p.life/p.max;
       ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(p.x, firewallY()); ctx.stroke(); ctx.globalAlpha=1; }
+    else if (p.kind==='arc'){ ctx.strokeStyle=elColor('lightning'); ctx.lineWidth=2.5; ctx.globalAlpha=p.life/p.max;
+      ctx.beginPath(); ctx.moveTo(p.x,p.y);
+      ctx.lineTo((p.x+p.tx)/2+rand(-9,9), (p.y+p.ty)/2+rand(-9,9)); ctx.lineTo(p.tx,p.ty);
+      ctx.stroke(); ctx.globalAlpha=1; }
     else { ctx.fillStyle=elColor(p.element); ctx.globalAlpha=p.life/p.max;
       ctx.fillRect(p.x-2,p.y-2,4,4); ctx.globalAlpha=1; }
   }
@@ -1629,6 +1781,7 @@ function render(){
   if (S.daemon) glyphs.push('∅'.repeat(S.daemonCount));
   if (S.checksum) glyphs.push(`★${G.fireCount%S.checksumEvery}/${S.checksumEvery}`);
   if (S.tithe) glyphs.push('☾'.repeat(Math.min(6,1+buildCurseCount())));
+  if (S.twinBonus||S.twinEvery) glyphs.push('⑂');
   if (glyphs.length){ // single icon row on a backing pill, clear of the HUD
     const label = glyphs.join(' ');
     ctx.font='12px monospace';

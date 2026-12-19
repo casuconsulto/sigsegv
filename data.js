@@ -11,6 +11,12 @@ const ELEMENTS = {
   poison:  { glyph: '☠', shape: 'droplet',  name: 'poison' },
   holy:    { glyph: '☀', shape: 'sun',      name: 'holy' },
   dark:    { glyph: '☾', shape: 'crescent', name: 'dark' },
+  frost:   { glyph: '❄', shape: 'snow',     name: 'frost' },
+  earth:   { glyph: '🜃', shape: 'block',    name: 'earth' },
+  metal:   { glyph: '金', shape: 'diamond',  name: 'metal' },
+  lightning:{ glyph: '⚡', shape: 'bolt',    name: 'lightning' },
+  air:     { glyph: '🜁', shape: 'swirl',    name: 'air' },
+  chaos:   { glyph: '✳', shape: 'star',     name: 'chaos' },
 };
 
 // colorblind palettes: element -> color. shapes/glyphs always carry identity;
@@ -31,6 +37,13 @@ const PALETTES = {
 // cycles adapted to the v1 element set (spec §3): fire burns wood, wood roots
 // crack shield, void deletes poison, poison bypasses armor (handled in damage),
 // shield resists everything moderately, same element resists itself, never immune.
+for (const pal of Object.values(PALETTES)) Object.assign(pal, {
+  frost:'#a8e6ff', earth:'#c9a86a', metal:'#d8dee9', lightning:'#fff06b', air:'#b8f2e6', chaos:'#ff7ad9',
+});
+PALETTES.achromatopsia.frost='#e8e8e8'; PALETTES.achromatopsia.earth='#7a7a7a';
+PALETTES.achromatopsia.metal='#c8c8c8'; PALETTES.achromatopsia.lightning='#f5f5f5';
+PALETTES.achromatopsia.air='#a8a8a8'; PALETTES.achromatopsia.chaos='#909090';
+
 const AFFINITY = {
   neutral: { neutral:1,    fire:1,    wood:1,    void:1,    shield:0.8, poison:1,    holy:1,    dark:1 },
   fire:    { neutral:1,    fire:0.7,  wood:1.5,  void:1,    shield:0.8, poison:1.3,  holy:1,    dark:1.1 },
@@ -41,6 +54,29 @@ const AFFINITY = {
   holy:    { neutral:1,    fire:1,    wood:1,    void:1.3,  shield:0.9, poison:1.2,  holy:0.7,  dark:1.5 },
   dark:    { neutral:1.05, fire:0.9,  wood:1.1,  void:0.75, shield:0.9, poison:1,    holy:1.5,  dark:0.7 },
 };
+
+// fill affinity matrix for the expanded element set: defaults first
+// (same-element resists 0.7, shield resists 0.8, never immune), then the
+// wheel: wood parts earth, earth dams frost/water, frost extinguishes fire,
+// fire melts metal, metal chops wood; lightning beats frost/metal, loses to
+// earth; air disperses poison; void nullifies chaos.
+for (const atk of Object.keys(ELEMENTS)){
+  AFFINITY[atk] = AFFINITY[atk] || {};
+  for (const def of Object.keys(ELEMENTS))
+    if (AFFINITY[atk][def] == null)
+      AFFINITY[atk][def] = atk===def ? 0.7 : def==='shield' ? 0.8 : atk==='shield' ? 0.6 : 1;
+}
+Object.assign(AFFINITY.frost,     { fire:1.5, earth:0.85, lightning:0.75 });
+Object.assign(AFFINITY.fire,      { frost:1.2, metal:1.5, air:1.2 });
+Object.assign(AFFINITY.earth,     { lightning:1.5, poison:1.2, frost:1.3, air:1.2 });
+Object.assign(AFFINITY.wood,      { earth:1.5 });
+Object.assign(AFFINITY.metal,     { wood:1.5, shield:1.3, earth:0.85 });
+Object.assign(AFFINITY.lightning, { frost:1.5, metal:1.4, earth:0.6, air:1.2 });
+Object.assign(AFFINITY.air,       { poison:1.3, earth:0.8, fire:0.85 });
+Object.assign(AFFINITY.chaos,     { neutral:1.15, fire:1.15, wood:1.15, shield:1.0, poison:1.15, holy:1.15, dark:1.15, frost:1.15, earth:1.15, metal:1.15, lightning:1.15, air:1.15 });
+Object.assign(AFFINITY.void,      { chaos:1.3, frost:1.1, earth:1.1, metal:1.1, lightning:1.1, air:1.1 });
+Object.assign(AFFINITY.holy,      { chaos:1.2 });
+Object.assign(AFFINITY.dark,      { chaos:1.2 });
 
 const RARITIES = ['common','uncommon','rare','epic','legendary','mythic','anomalous','cursed','ultimate'];
 const RARITY_PIPS = { common:1, uncommon:2, rare:3, epic:4, legendary:5, mythic:6, anomalous:7, cursed:0, ultimate:8 };
@@ -75,6 +111,9 @@ const FAMILIES = {
   venom:   { glyph: '☠', name: 'venom' },
   lumen:   { glyph: '☀', name: 'lumen (holy)' },
   umbral:  { glyph: '☾', name: 'umbral (dark)' },
+  rime:    { glyph: '❄', name: 'rime (frost)' },
+  storm:   { glyph: '⚡', name: 'storm (lightning/air)' },
+  terra:   { glyph: '🜃', name: 'terra (earth/metal)' },
 };
 
 // aoe is a tag with a mode (oz 2026-12-18): behavior:'aoe' + aoe:{mode,element}.
@@ -159,6 +198,66 @@ const ORBS = [
     dmg:6, cooldown:1.5, speed:380, radius:9, hits:99,
     desc:'ghost orb: passes through the horde, cursing what it touches. curse stacks amplify damage taken (+12% each, cap rises with level).',
     visual:'crescent orb, ☾ stack counter over cursed enemies' },
+  { id:'frostbite', name:'frostbite', kind:'orb', rarity:'common', family:'rime',
+    provides:['chill'],
+    tags:{ element:'frost', behavior:'bounce', effect:'chill', trigger:'on-hit' },
+    dmg:5, cooldown:0.85, speed:400, radius:7, hits:5, slowPct:0.38, slowTime:2.2,
+    desc:'water with detail: chills what it touches, deep and slow.',
+    visual:'snowflake orb, ❄ marker over chilled enemies' },
+  { id:'glacier', name:'glacier', kind:'orb', rarity:'rare', family:'rime',
+    provides:['chill'], aoe:{ mode:'aura', element:'frost', radius:44 },
+    tags:{ element:'frost', behavior:'aoe', effect:'chill', trigger:'periodic' },
+    dmg:4, cooldown:2.2, speed:280, radius:12, hits:4, slowPct:0.3, slowTime:1.6,
+    desc:'carries a chill ring the whole way down: enemies near it slow, hit or not.',
+    visual:'big snow orb, dashed ❄ ring at true aura radius' },
+  { id:'boulder', name:'boulder', kind:'orb', rarity:'uncommon', family:'terra',
+    provides:['knockback'],
+    tags:{ element:'earth', behavior:'bounce', effect:'knockback', trigger:'on-hit' },
+    dmg:12, cooldown:1.6, speed:320, radius:12, hits:4, knockback:150,
+    desc:'slow, huge, earth. knocks the horde back down-field.',
+    visual:'block orb, dust glyphs, enemies visibly shoved' },
+  { id:'shrapnel', name:'shrapnel', kind:'orb', rarity:'uncommon', family:'terra',
+    provides:['shred'],
+    tags:{ element:'metal', behavior:'pierce', effect:'shred', trigger:'on-hit' },
+    dmg:8, cooldown:1.2, speed:500, radius:6, hits:99, shred:8,
+    desc:'metal pierces a lane and shreds enemy armor.',
+    visual:'diamond orb, armor plates crack off in glyphs' },
+  { id:'tesla', name:'tesla coil', kind:'orb', rarity:'rare', family:'storm',
+    provides:['chain'],
+    tags:{ element:'lightning', behavior:'bounce', effect:'chain', trigger:'on-hit' },
+    dmg:7, cooldown:1.3, speed:440, radius:7, hits:4, chain:2,
+    desc:'hits arc to nearby enemies. chain spark, visible.',
+    visual:'bolt orb, ⚡ arc lines jump between enemies' },
+  { id:'gust', name:'gust', kind:'orb', rarity:'common', family:'storm',
+    provides:['knockback'],
+    tags:{ element:'air', behavior:'bounce', effect:'knockback', trigger:'on-hit' },
+    dmg:4, cooldown:0.7, speed:480, radius:8, hits:5, knockback:110,
+    desc:'fast air. little damage, shoves everything it touches back.',
+    visual:'swirl orb, spiral trail, enemies blown down-field' },
+  { id:'chaosorb', name:'chaos orb', kind:'orb', rarity:'epic', family:null,
+    provides:['chaos'],
+    tags:{ element:'chaos', behavior:'bounce', effect:'chaos', trigger:'on-hit' },
+    dmg:9, cooldown:1.1, speed:420, radius:8, hits:5,
+    desc:'rolls its element on every hit. the glyph above it is what it is right now.',
+    visual:'star orb, element glyph flickers above it each hit' },
+  { id:'fireburst', name:'fireburst', kind:'orb', rarity:'uncommon', family:'pyro',
+    provides:['burn'], aoe:{ mode:'burst', element:'fire', radius:62 },
+    tags:{ element:'fire', behavior:'aoe', effect:'burn', trigger:'on-hit' },
+    dmg:8, cooldown:1.5, speed:380, radius:9, hits:2, explode:14, burnDps:4, burnTime:2,
+    desc:'explodes on hit: burst of fire that ignites the cluster.',
+    visual:'triangle orb, ✸ burst ring with triangle shards' },
+  { id:'lodestone', name:'lodestone', kind:'orb', rarity:'rare', family:'terra',
+    provides:['magnet'],
+    tags:{ element:'metal', behavior:'magnet', effect:'magnet', trigger:'periodic' },
+    dmg:5, cooldown:1.8, speed:340, radius:10, hits:5, magnet:95,
+    desc:'drags nearby enemies toward it as it falls. herd them, then delete them.',
+    visual:'diamond orb, dashed field rings, enemies slide toward it' },
+  { id:'sprout', name:'sprout', kind:'orb', rarity:'uncommon', family:'verdant',
+    provides:['root-slow'],
+    tags:{ element:'wood', behavior:'splitter', effect:'root-slow', trigger:'on-hit' },
+    dmg:6, cooldown:1.4, speed:400, radius:8, hits:3, slowPct:0.3, slowTime:1.5, split:2,
+    desc:'splits into two sprouts on first hit. they root what they touch.',
+    visual:'leaf orb that forks into smaller leaves' },
 ];
 
 // passives: stat boosts, rule-benders, tradeoffs. every one has a visual delta.
@@ -456,6 +555,63 @@ const PASSIVES = [
       else if(lvl===4){ s.tithePerCurse+=0.08; s.titheCurseChance=1; }
       else if(lvl===5){ s.curseCapBonus+=12; s.cursedVuln=0.25; }
       else { s.tithePerCurse+=0.06; s.curseCapBonus+=4; } } },
+  { id:'fork', name:'fork()', kind:'passive', rarity:'rare', family:'kinetic',
+    tags:{ element:'neutral', behavior:'twin-cast', trigger:'periodic' },
+    desc:'twin cast: casts fork extra orbs.', visual:'launcher ring doubles, fork glyph ⑂ over launcher',
+    levels:['every 4th cast forks +1 orb','every 3rd cast forks +1 orb',
+      'every cast forks +1 orb','every 2nd cast forks another +1 orb',
+      'every cast forks +2 orbs'],
+    beyond:'cooldowns -8%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.twinEvery=4; else if(lvl===2)s.twinEvery=3;
+      else if(lvl===3){s.twinEvery=0;s.twinBonus+=1;}
+      else if(lvl===4)s.twinEvery=2;
+      else if(lvl===5){s.twinEvery=0;s.twinBonus+=1;}
+      else s.cdMul*=0.92; } },
+  { id:'repulsion', name:'repulsion field', kind:'passive', rarity:'uncommon', family:'storm',
+    provides:['knockback'],
+    tags:{ element:'air', effect:'knockback', trigger:'on-hit' },
+    desc:'every orb knocks enemies back on hit.', visual:'spiral rings pulse from every hit',
+    levels:['all orbs knock back on hit','knockback +60%',
+      'knocked enemies are slowed','knockback +60%, orbs 10% faster',
+      'knockback splashes: neighbors get shoved too'],
+    beyond:'knockback +40%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.knockbackBonus+=70; else if(lvl===2)s.knockbackBonus*=1.6;
+      else if(lvl===3)s.knockbackSlow=true; else if(lvl===4){s.knockbackBonus*=1.6;s.orbSpeedMul*=1.10;}
+      else if(lvl===5)s.knockbackSplash=true; else s.knockbackBonus*=1.4; } },
+  { id:'permafrost', name:'permafrost', kind:'passive', rarity:'rare', family:'rime',
+    requires:{ effect:'chill', label:'chill source (e.g. frostbite orb)' },
+    tags:{ element:'frost', effect:'chill', trigger:'on-hit' },
+    desc:'chilled enemies take more damage and can freeze solid.', visual:'ice cracks spread over chilled enemies',
+    levels:['chilled enemies take +25% damage','chill lasts 60% longer',
+      'chilled enemies can freeze solid for 1s','chilled take +25% more, freeze chance up',
+      'frozen enemies shatter: bonus damage when they thaw-hit'],
+    beyond:'chilled take +15% more',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.chillVuln+=0.25; else if(lvl===2)s.chillTimeMul*=1.6;
+      else if(lvl===3)s.freezeChance+=0.15; else if(lvl===4){s.chillVuln+=0.25;s.freezeChance+=0.10;}
+      else if(lvl===5)s.shatter=true; else s.chillVuln+=0.15; } },
+  { id:'static', name:'static charge', kind:'passive', rarity:'rare', family:'storm',
+    requires:{ effect:'chain', label:'chain source (e.g. tesla coil orb)' },
+    tags:{ element:'lightning', effect:'chain', trigger:'on-hit' },
+    desc:'chain arcs jump farther and hit harder.', visual:'⚡ arcs get thicker, static motes on the launcher',
+    levels:['chain arcs +1 target','chain damage +60%',
+      'chain arcs +1 target, jump farther','chain damage +60%, arcs can re-jump',
+      'every 5th hit calls a sky bolt on the densest cluster'],
+    beyond:'chain damage +40%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.chainBonus+=1; else if(lvl===2)s.chainDmgMul*=1.6;
+      else if(lvl===3){s.chainBonus+=1;s.chainRangeMul*=1.5;}
+      else if(lvl===4){s.chainDmgMul*=1.6;s.chainRejump=true;}
+      else if(lvl===5)s.skyBolt=true; else s.chainDmgMul*=1.4; } },
+  { id:'seismic', name:'seismic', kind:'passive', rarity:'uncommon', family:'terra',
+    requires:{ effect:'knockback', label:'knockback source (e.g. boulder or gust orb)' },
+    tags:{ element:'earth', effect:'knockback', trigger:'on-hit' },
+    desc:'knocked enemies slam into their neighbors.', visual:'impact rings where knocked enemies land',
+    levels:['knocked enemies damage neighbors they slam into','slam damage +80%, wider',
+      'knockback +50% from all sources','slams also slow the cluster',
+      'slams can chain: slammed enemies slam others'],
+    beyond:'slam damage +50%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.seismic+=10; else if(lvl===2)s.seismic*=1.8;
+      else if(lvl===3)s.knockbackMul*=1.5; else if(lvl===4)s.seismicSlow=true;
+      else if(lvl===5)s.seismicChain=true; else s.seismic*=1.5; } },
 ];
 
 // anomalous: game-breaking power, curses rolled per offer from a themed pool,
@@ -560,6 +716,15 @@ const SET_BONUSES = [
   { id:'eclipse', name:'eclipse (dark set)', element:'dark', threshold:5, evolved:9,
     desc:'curse stacks amplify +6% more each; evolved: curse cap +12',
     visual:'crescent glyphs eclipse the launcher ring' },
+  { id:'rime', name:'rime (frost set)', element:'frost', threshold:5, evolved:9,
+    desc:'chill 40% stronger; evolved: chilled enemies can freeze solid',
+    visual:'❄ glyphs along the firewall, frost creeping up the line' },
+  { id:'storm', name:'storm (lightning set)', element:'lightning', threshold:5, evolved:9,
+    desc:'chain arcs +1 target; evolved: chain damage +80%',
+    visual:'⚡ glyphs crackle along the firewall' },
+  { id:'terra', name:'terra (earth set)', element:'earth', threshold:5, evolved:9,
+    desc:'firewall impact damage -15%; evolved: armor regrows 1.5/s',
+    visual:'🜃 glyphs and stone segments along the firewall' },
   { id:'masterofnone', name:'master of none (diversity set)', diversity:4, threshold:4, evolved:6,
     desc:'+20% damage and +3 luck for a rainbow build; evolved: +40% and +6',
     visual:'prism ring around the launcher, one segment per element' },
@@ -610,6 +775,16 @@ const ORB_TWISTS = {
   thornseed: ['root-slow stronger, +30% damage','thorn widens, faster','fires 2 parallel thorns','rooted enemies take +25% damage'],
   halo:      ['pulse radius +30%, cooldown -8%','bigger sun, +1 hit','throws 2 halos per fire','pulse also cleanses curse stacks and armor'],
   umbra:     ['curse cap +3, cooldown -8%','umbra widens, curses 2 stacks per pass','throws 2 umbras per fire','curse cap +6; cursed enemies slow as stacks grow'],
+  frostbite: ['chill 35% stronger, cooldown -8%','+1 hit, chill lasts longer','throws 2 frostbites per fire','chilled enemies can freeze solid'],
+  glacier:   ['chill ring +30% radius','bigger glacier, +1 hit','throws 2 glaciers per fire','ring freezes enemies that stay in it'],
+  boulder:   ['knockback +50%, cooldown -8%','bigger boulder, +1 hit','throws 2 boulders per fire','impacts slam neighbors'],
+  shrapnel:  ['shred +60%, faster','shard widens','fires 2 parallel shrapnel','shreds armor entirely'],
+  tesla:     ['chain +1 target','+1 hit, chain hits harder','throws 2 tesla coils per fire','arcs re-jump to a second ring'],
+  gust:      ['knockback +50%, cooldown -8%','+1 hit, faster gust','throws 2 gusts per fire','gusts also chill slightly'],
+  chaosorb:  ['rolls twice, keeps the better element','bigger orb, +1 hit','throws 2 chaos orbs per fire','rolled element also applies its status'],
+  fireburst: ['burst radius +30%','+1 hit, burst hits harder','throws 2 firebursts per fire','burst leaves a napalm pool'],
+  lodestone: ['magnet field +40%','bigger lodestone, +1 hit','throws 2 lodestones per fire','field also slows what it drags'],
+  sprout:    ['split sprouts root harder','+1 hit, bigger sprout','throws 2 sprouts per fire','splits into 3'],
 };
 function orbLevelMods(def, lvl){
   const l = Math.max(1, lvl);
