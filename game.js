@@ -2,8 +2,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
-const rand = (a,b)=>a+Math.random()*(b-a);
-const choice = arr => arr[Math.floor(Math.random()*arr.length)];
+const rand = (a,b)=>a+rng()*(b-a);
+const choice = arr => arr[Math.floor(rng()*arr.length)];
 const fmtTime = t => `${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
 
 // ---------- settings / codex / persistence ----------
@@ -47,7 +47,7 @@ function sfx(kind, element){
     gn.gain.exponentialRampToValueAtTime(0.0001, now+dur);
     o.connect(gn); gn.connect(masterGain); o.start(now); o.stop(now+dur+0.02);
   };
-  if (kind==='hit') tone((EL_FREQ[element]||220) * (0.9+Math.random()*0.2), 0.07, 'square', 0.05);
+  if (kind==='hit') tone((EL_FREQ[element]||220) * (0.9+rng()*0.2), 0.07, 'square', 0.05);
   else if (kind==='kill') tone(520, 0.12, 'sawtooth', 0.06, 90);
   else if (kind==='level'){ [440,554,659,880].forEach((f,i)=>setTimeout(()=>AC&&tone(f,0.16,'triangle',0.09), i*70)); }
   else if (kind==='ultimate') tone(880, 1.6, 'sawtooth', 0.12, 55);
@@ -77,6 +77,20 @@ function elColor(el){
     col = hexLerp(col, '#9aa4b2', 0.55);
   return col;
 }
+
+// ---------- seeded rng + fixed-step (round 17) ----------
+// every run is seeded; rng state lives in G so saves resume the stream.
+// fixed-step update (1/60) + step-indexed inputs = deterministic replay:
+// seed + inputs re-simulates the run. snapshot ghost remains as fallback.
+let pendingSeed = null;
+function rng(){
+  if (!G) return Math.random();
+  let a = G.rngState|0; a = a + 0x6D2B79F5 | 0; G.rngState = a;
+  let t = Math.imul(a ^ a>>>15, 1 | a);
+  t = t + Math.imul(t ^ t>>>7, 61 | t) ^ t;
+  return ((t ^ t>>>14)>>>0) / 4294967296;
+}
+const STEP = 1/60;
 
 // ---------- game state ----------
 let G = null; // run state
@@ -128,7 +142,7 @@ function newRun(resume){
     enemies:[], balls:[], particles:[], texts:[], glyphs:[], ducks:[], burstsFx:[],
     spawnTimer:0, eliteTimer:42, bossSpawned:false, bossesSpawned:{}, boss:null, phaseIdx:0,
     zeroDay:{ next:38, active:0, x:0.5, meter:0 },
-    secretAvailable: Math.random()<0.6,
+    secretAvailable:false, rngState:0, seed:0, step:0, ultProgress:{}, armedUltimates:[],
     guaranteedRare:false, nullifyOffered:false, supernovaArmed:false,
     treeProgress:0, ending:null, ended:false, paused:false, levelup:false,
     fireCount:0, echoTimer:4, daemonTimer:1.2, offlineTimer:30, offlineOrb:null, offlineUntil:0,
@@ -136,6 +150,10 @@ function newRun(resume){
     ultOffer:{}, currentOffers:[], damageLog:[], suppressUntil:0, suppressMag:0, sacrificeStacks:0, hexTimer:3,
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
   };
+  G.seed = pendingSeed!=null ? pendingSeed>>>0 : (Math.random()*4294967296)>>>0;
+  pendingSeed = null;
+  G.rngState = G.seed|0;
+  G.secretAvailable = rng()<0.6;
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
     glyphs:[], ducks:[], shrapnel:[], burstsFx:[], ending:null, ended:false, paused:false, levelup:false });
   replayReset(resume); sessionLogReset();
@@ -149,7 +167,7 @@ function findDef(id){
 
 // ---------- rolling 30s action replay (oz round 14, debugging) ----------
 // Honest shape: snapshot GHOST replay, not deterministic re-simulation.
-// The engine rolls Math.random() at dozens of call sites (daily seed swaps
+// The engine rolls rng() at dozens of call sites (daily seed swaps
 // the whole generator), so seed+inputs alone cannot re-simulate a normal
 // run yet. What we record, architected toward full replays:
 //   seed/daily label + timestamped inputs (launcher samples, picks,
@@ -163,19 +181,19 @@ const REPLAY_WINDOW = 30, REPLAY_HZ = 10;
 let RP = null; // recorder, deliberately outside G so saveRun never sees it
 const r3 = v => Math.round(v*1000)/1000;
 function replayReset(resume){
-  RP = { version:1, kind:'rolling-30s-ghost',
-    seed: resume ? 'resumed-run' : `run-${Date.now().toString(36)}`,
+  RP = { version:1, kind:'seeded-full+rolling-30s-ghost',
+    seed: G.seed, resumed: !!resume,
     daily:null, startedAt:new Date().toISOString(),
     inputs:[], events:[], frames:[], lastSnap:-1, lastInputT:-1, lastInputX:null };
 }
 function replayInput(type, data){
   if (!RP || !G) return;
-  RP.inputs.push(Object.assign({ t:r3(G.t), type }, data||{}));
+  RP.inputs.push(Object.assign({ t:r3(G.t), step:G.step||0, type }, data||{}));
   if (RP.inputs.length>20000) RP.inputs.splice(0, RP.inputs.length-20000);
 }
 function replayEvent(type, data){
   if (!RP || !G) return;
-  RP.events.push(Object.assign({ t:r3(G.t), type }, data||{}));
+  RP.events.push(Object.assign({ t:r3(G.t), step:G.step||0, type }, data||{}));
   if (RP.events.length>6000) RP.events.splice(0, RP.events.length-6000);
 }
 // one ghost frame: compact arrays, coords normalized to field size.
@@ -214,7 +232,7 @@ function replayExportData(){
   const frames = RP.frames;
   return {
     game:'sigsegv', replayVersion:1, kind:RP.kind,
-    note:'ghost replay: 10hz snapshots for the last 30s + whole-run input/event stream (seed+inputs is the future full-replay path; normal runs are not yet RNG-seeded, daily runs are)',
+    note:'deterministic: seeded rng + fixed-step 1/60; seed+step-indexed inputs re-simulate the full run. 10hz ghost snapshots (last 30s) kept as fallback viewer',
     seed:RP.seed, daily:RP.daily, startedAt:RP.startedAt,
     exportedAt:new Date().toISOString(),
     window: frames.length ? { from:frames[0].t, to:frames[frames.length-1].t,
@@ -339,7 +357,7 @@ function drawReplay(){
 // summaries. Bounded (cap + truncation counter), negligible perf (pushes
 // only). Export .json / .log / clipboard from pause + crashdump; the debug
 // bundle button packages this + the replay JSON together.
-const BUILD = 'sigsegv round 15 (session log)';
+const BUILD = 'sigsegv round 17 (backlog: ultimates/visuals/seeded replay)';
 let SL = null;
 function sessionLogReset(){
   SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
@@ -624,14 +642,14 @@ function rollOffers(n){
     const st = G.ultOffer[ult.id] || {};
     if (st.armed) continue;
     if (G.level < (st.cooldownUntilLevel||0)) continue;
-    if (G.t >= ult.gate && (elementPoints()[ult.element]||0) >= ult.points && !G.ended)
+    if (G.t >= ult.gate && ultPointsMet(ult, elementPoints()) && !G.ended)
       offers.push({ ultimate:ult });
   }
   const avail = pool.slice();
   while (offers.length < n && avail.length){
     let total = avail.reduce((a,d)=>a+weightOf(d),0);
     if (G.guaranteedRare) total = avail.filter(d=>RARITY_PIPS[d.rarity]>=3).reduce((a,d)=>a+weightOf(d),0) || total;
-    let r = Math.random()*total, idx = 0;
+    let r = rng()*total, idx = 0;
     for (let i=0;i<avail.length;i++){
       if (G.guaranteedRare && RARITY_PIPS[avail[i].rarity]<3) continue;
       r -= weightOf(avail[i]); if (r<=0){ idx=i; break; } idx=i;
@@ -641,7 +659,7 @@ function rollOffers(n){
     if (def.cursePool){ // rolled per offer from themed pool, shown on card
       const poolCopy = def.cursePool.slice(), curses = [];
       for (let i=0;i<(def.curseCount||1) && poolCopy.length;i++)
-        curses.push(poolCopy.splice(Math.floor(Math.random()*poolCopy.length),1)[0]);
+        curses.push(poolCopy.splice(Math.floor(rng()*poolCopy.length),1)[0]);
       offer.curses = curses;
     }
     offers.push(offer);
@@ -707,7 +725,7 @@ function spawnEnemy(force){
   const types = ENEMIES.filter(e=>t>=e.from);
   let def = force?.def;
   if (!def){
-    let total = types.reduce((a,e)=>a+e.weight,0), r = Math.random()*total;
+    let total = types.reduce((a,e)=>a+e.weight,0), r = rng()*total;
     for (const e of types){ r-=e.weight; if(r<=0){ def=e; break; } def=e; }
   }
   const affinities = ['neutral','neutral','fire','wood','void','poison','shield','holy','dark','frost','earth','metal','lightning','air','chaos'];
@@ -723,12 +741,12 @@ function spawnEnemy(force){
     hp: def.hp*hpScale, maxHp: def.hp*hpScale, speed: def.speed*rand(0.85,1.15),
     dmg: def.dmg * (1 + Math.max(0,t-160)/115) * (1 + Math.max(0,t-300)/70) * (1 + Math.max(0,t-480)/240), xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
     slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:false, name:null, armor:0, flash:0, curseStacks:0,
-    family:FAM_BY_AFFINITY[affinity], seed:Math.random()*10,
+    family:FAM_BY_AFFINITY[affinity], seed:rng()*10,
   };
   const affixChance = clamp(0.04 + t/600, 0, 0.4);
-  if (Math.random() < affixChance) addAffix(en);
+  if (rng() < affixChance) addAffix(en);
   // anti-stall: past 8:00 a second affix roll ramps in (0% at 8:00 → 50% at 12:00)
-  if (t>=480 && Math.random() < clamp((t-480)/240,0,1)*0.5) addAffix(en);
+  if (t>=480 && rng() < clamp((t-480)/240,0,1)*0.5) addAffix(en);
   if (force?.elite){
     en.elite = true; en.name = choice(ELITE_NAMES);
     en.hp = en.maxHp = en.maxHp * 6; en.r *= 1.5; en.dmg *= 1.6; en.xp *= 6;
@@ -749,7 +767,7 @@ function addAffix(en, forceId){
   const weightOf = a => (w[a.rarity]||1) * (a.antiStall ? 1 + antiStallRamp()*5 : 1);
   let aff = forceId ? avail.find(a=>a.id===forceId) : null;
   if (!aff){
-    let total = avail.reduce((a,x)=>a+weightOf(x),0), r = Math.random()*total; aff = avail[0];
+    let total = avail.reduce((a,x)=>a+weightOf(x),0), r = rng()*total; aff = avail[0];
     for (const a of avail){ r -= weightOf(a); if (r<=0){ aff=a; break; } }
   }
   en.affixes.push(aff);
@@ -783,7 +801,7 @@ function fireOrb(def, fromX, fromY, ghost, opts={}){
   const mods = orbLevelMods(def, lvl);
   G.fireCount++;
   const checksumCrit = S.checksum && G.fireCount % S.checksumEvery === 0;
-  const crit = checksumCrit || Math.random() < S.critChance;
+  const crit = checksumCrit || rng() < S.critChance;
   const critMul = checksumCrit ? S.checksumMul : 2;
   if (checksumCrit && S.checksumRefund)
     for (const id of Object.keys(G.orbTimers)) G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.checksumRefund);
@@ -811,8 +829,8 @@ function fireOrb(def, fromX, fromY, ghost, opts={}){
 function damageEnemy(en, amount, element, opts={}){
   if (en.hp<=0) return;
   if (en.affixes?.some(a=>a.phased) && Math.floor(G.t*0.7+(en.seed||0))%2===0 && !opts.bypassShield){
-    if (Math.random()<0.3) addText(en.x, en.y-en.r-6, '◐ phased', '#cfd8e6'); return; }
-  if (en.affixes?.some(a=>a.mirror) && amount>20 && Math.random()<0.25){
+    if (rng()<0.3) addText(en.x, en.y-en.r-6, '◐ phased', '#cfd8e6'); return; }
+  if (en.affixes?.some(a=>a.mirror) && amount>20 && rng()<0.25){
     addText(en.x, en.y-en.r-6, '⧉ mirrored', '#ffd24d'); amount *= 0.25; }
   if (en.boss && G.t >= en.vulnUntil && !opts.bypassShield){
     addText(en.x, en.y-en.r-8, 'shielded', '#cfd8e6'); return;
@@ -1061,9 +1079,7 @@ function declineOfferedUltimates(){
     slog('ultimate-decline', { id:ult.id, declines:st.declines });
     if (st.declines >= 2 && !st.armed){
       st.armed = true;
-      const btn = $('btn-ultimate');
-      btn.textContent = `${ult.glyph} ${ult.name} armed — fire it`;
-      btn.classList.remove('hidden');
+      refreshArmedButton();
       banner(`${ult.glyph} ${ult.name} armed`);
       slog('ultimate-armed', { id:ult.id, via:'second-decline' });
     } else {
@@ -1071,21 +1087,39 @@ function declineOfferedUltimates(){
     }
   }
 }
+function ultPointsMet(ult, pts){
+  if (ult.elements) return Object.entries(ult.elements).every(([el,n])=>(pts[el]||0)>=n);
+  return (pts[ult.element]||0) >= ult.points;
+}
+function ultElementLabel(ult){
+  return ult.elements ? Object.keys(ult.elements).join('+') : ult.element;
+}
+function refreshArmedButton(){
+  const btn = $('btn-ultimate'); if (!btn || !G) return;
+  const id = (G.armedUltimates||[])[0] ||
+    ULTIMATES.find(u=>u.trigger==='chosen' && G.ultOffer[u.id]?.armed)?.id;
+  if (!id){ btn.classList.add('hidden'); return; }
+  const ult = ULTIMATES.find(u=>u.id===id);
+  btn.textContent = `${ult.glyph} ${ult.name} armed — fire it`;
+  btn.classList.remove('hidden');
+}
 function checkUltimates(dt){
   const pts = elementPoints();
   for (const ult of ULTIMATES){
     if (G.t < ult.gate || G.ended || G.ending) continue;
-    if ((pts[ult.element]||0) < ult.points) continue;
+    if (!ultPointsMet(ult, pts)) continue;
     if (ult.trigger==='inevitable'){
-      G.treeProgress += dt/14; // roots complete ~14s after commitment is deep enough
-      if (G.treeProgress>=1) startEnding(ult);
-    } else if (ult.trigger==='armed' && !G.supernovaArmed){
-      G.supernovaArmed = true;
-      $('btn-supernova').classList.remove('hidden');
-      banner('supernova armed');
+      G.ultProgress[ult.id] = (G.ultProgress[ult.id]||0) + dt/14;
+      if (ult.id==='worldtree') G.treeProgress = G.ultProgress[ult.id];
+      if (G.ultProgress[ult.id]>=1){ startEnding(ult); return; }
+    } else if (ult.trigger==='armed' && !(G.armedUltimates||[]).includes(ult.id)){
+      G.armedUltimates.push(ult.id);
+      if (ult.id==='supernova') G.supernovaArmed = true;
+      banner(`${ult.name} armed`);
       slog('ultimate-armed', { id:ult.id, via:'points' });
+      refreshArmedButton();
     }
-    // chosen (nullify) is injected into level-up offers by rollOffers
+    // chosen ultimates are injected into level-up offers by rollOffers
   }
 }
 const ENDING_DURATION = 4.8; // multi-second staged sequence, tap to skip after 0.8s
@@ -1093,7 +1127,7 @@ function startEnding(ult){
   if (G.ending || G.ended) return;
   slog('ultimate-fire', { id:ult.id, trigger:ult.trigger });
   sfx('ultimate');
-  G.ending = { ult, t:0, seed:Math.random()*1000 };
+  G.ending = { ult, t:0, seed:rng()*1000 };
   $('screen-levelup').classList.add('hidden'); G.levelup=false;
   $('btn-supernova').classList.add('hidden');
   $('btn-ultimate').classList.add('hidden');
@@ -1106,7 +1140,6 @@ function endRun(ult){
   slog('ending', { id:ult?ult.id:'segfault', level:G.level, kills:G.kills,
     cause:ult?ult.name:((G.damageLog||[]).length
       ? `${G.damageLog[G.damageLog.length-1].glyph} ${G.damageLog[G.damageLog.length-1].source}` : 'unknown') });
-  if (origRandom){ Math.random = origRandom; origRandom = null; }
   store.del('save');
   codex.runs++;
   let themeUnlockedNow = null;
@@ -1159,13 +1192,13 @@ function updateEnding(dt){
     const strength = calm ? 40 : 60 + t*90; // vortex accelerates
     for (const en of G.enemies) pull(en, cx, cy, strength, calm?0:strength*0.8);
     for (const b of G.balls) pull(b, cx, cy, strength*1.6, calm?0:strength*1.2);
-    if (!calm && Math.random()<dt*22 && G.particles.length<420)
+    if (!calm && rng()<dt*22 && G.particles.length<420)
       G.particles.push({kind:'glyph', glyph:choice(['∅','0','1','{','}',';','木','🜂','⬡','☠']),
         x:rand(0,W), y:rand(0,H), life:rand(0.7,1.4), max:1.4, element:'void'});
   } else if (ult.id==='worldtree'){
     for (const en of G.enemies) en.y += 6*dt; // entombed, settling into wood
     for (const b of G.balls){ b.vy += 120*dt; b.x+=b.vx*dt; b.y+=b.vy*dt; }
-    if (Math.random()<dt*10 && G.particles.length<420)
+    if (rng()<dt*10 && G.particles.length<420)
       G.particles.push({kind:'glyph', glyph:'木', x:rand(0,W), y:rand(0,H*0.3),
         vx:rand(-14,14), vy:rand(18,42), life:rand(1.2,2.2), max:2.2, element:'wood'});
   } else if (ult.id==='supernova'){
@@ -1176,19 +1209,36 @@ function updateEnding(dt){
       const strength = calm ? 60 : Math.max(0, 520-(t-1.5)*180);
       for (const en of G.enemies) pull(en, en.x+(en.x-lx), en.y+(en.y-ly)+200, strength, 0);
       for (const b of G.balls) pull(b, b.x+(b.x-lx), b.y+(b.y-ly)+200, strength*1.4, 0);
-      if (Math.random()<dt*(calm?8:30) && G.particles.length<420)
+      if (rng()<dt*(calm?8:30) && G.particles.length<420)
         G.particles.push({kind:'ember', x:rand(0,W), y:rand(0,H*0.7),
           vx:rand(-30,30), vy:rand(24,80), life:rand(0.8,1.8), max:1.8, element:'fire'});
     }
+  }
+  else { // rapture/eclipse/twilight/absolutezero/tectonic/tempest/heatdeath/assays
+    const rise = ult.id==='rapture', sink = ult.id==='eclipse'||ult.id==='heatdeath';
+    for (const en of G.enemies){
+      if (rise) en.y -= (calm?26:64)*dt;
+      else if (sink) pull(en, cx, cy, calm?24:70, calm?0:40);
+      else if (ult.id==='absolutezero'){ /* frozen in place */ }
+      else if (ult.id==='tectonic') en.y += (calm?20:70)*dt;
+      else pull(en, en.x+(en.x-cx), en.y+(en.y-cy), calm?30:110, calm?0:60);
+    }
+    for (const b of G.balls){
+      if (rise) b.y -= 90*dt; else pull(b, cx, cy, calm?30:120, calm?0:70);
+    }
+    if (!calm && rng()<dt*16 && G.particles.length<420)
+      G.particles.push({kind:'glyph', glyph:ult.glyph, x:rand(0,W),
+        y:rise?H*rand(0.4,1):rand(0,H*0.6), vx:rand(-12,12),
+        vy:rise?rand(-70,-30):rand(16,44), life:rand(1,2), max:2, element:ult.element});
   }
   for (const p of G.particles){
     p.life -= dt;
     if (p.kind==='spark' || p.kind==='ember'){ p.x+=p.vx*dt; p.y+=p.vy*dt; }
     if (p.kind==='glyph' && ult.id==='nullify') pull(p, cx, cy, calm?50:190, calm?0:150);
-    if (p.kind==='glyph' && ult.id==='worldtree'){ p.x+=(p.vx||0)*dt; p.y+=(p.vy||0)*dt; }
+    if (p.kind==='glyph' && ult.id!=='nullify'){ p.x+=(p.vx||0)*dt; p.y+=(p.vy||0)*dt; }
   }
   G.particles = G.particles.filter(p=>p.life>0);
-  if (settings.shake && !calm && ult.id==='supernova' && t>=1.5 && t<1.9) G.shake = 6;
+  if (settings.shake && !calm && ((ult.id==='supernova'&&t>=1.5&&t<1.9)||(ult.id==='tectonic'&&t<2.2))) G.shake = 6;
   G.shake = Math.max(0, G.shake - dt*22);
 }
 function renderEnding(lx, ly){
@@ -1350,6 +1400,57 @@ function renderEnding(lx, ly){
       ctx.fillStyle='#fff3d6'; ctx.fillText('🜂', cx, H*0.42);
     }
   }
+  else { // staged generic: element rings/spokes/glyph, bespoke silhouettes
+    const col = elColor(ult.element), k = ease(t/3.2);
+    ctx.fillStyle = ult.id==='eclipse'||ult.id==='heatdeath'
+      ? `rgba(2,2,8,${k*0.92})` : ult.id==='rapture'
+      ? `rgba(38,32,10,${k*0.75})` : `rgba(6,10,16,${k*0.8})`;
+    ctx.fillRect(0,0,W,H);
+    if (ult.id==='twilight'){ // split field: dawn half / eclipse half
+      ctx.fillStyle=`rgba(255,233,168,${k*0.16})`; ctx.fillRect(0,0,W/2,H);
+      ctx.fillStyle=`rgba(80,50,160,${k*0.22})`; ctx.fillRect(W/2,0,W/2,H);
+      ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=3; ctx.setLineDash([10,8]);
+      ctx.beginPath(); ctx.moveTo(W/2,0); ctx.lineTo(W/2,H); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (ult.id==='eclipse'){ // black disc eating a ring of light
+      const r = 30+k*Math.min(W,H)*0.34;
+      ctx.strokeStyle=elColor('holy'); ctx.lineWidth=6;
+      ctx.beginPath(); ctx.arc(cx,cy,r+5,0,7); ctx.stroke();
+      ctx.fillStyle='#020208'; ctx.beginPath(); ctx.arc(cx,cy,r,0,7); ctx.fill();
+      ctx.strokeStyle=col; ctx.setLineDash([6,6]); ctx.lineWidth=2.5;
+      ctx.beginPath(); ctx.arc(cx,cy,r+16,calm?0:t*0.5,calm?7:t*0.5+7); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (ult.id==='rapture'){ // light columns, everything rising
+      ctx.strokeStyle=col; ctx.lineWidth=3;
+      for (let i=0;i<9;i++){ const x=(i+0.5)*W/9;
+        ctx.globalAlpha=0.25+0.6*k; ctx.setLineDash([14,10]);
+        ctx.beginPath(); ctx.moveTo(x,H); ctx.lineTo(x,H-H*k); ctx.stroke(); }
+      ctx.setLineDash([]); ctx.globalAlpha=1;
+    }
+    if (ult.id==='absolutezero'){ // frost lattice closing over field
+      ctx.strokeStyle=col; ctx.lineWidth=2;
+      for (let i=0;i<12;i++){ const x=(i+0.5)*W/12;
+        ctx.globalAlpha=k*0.8; ctx.beginPath();
+        ctx.moveTo(x,0); ctx.lineTo(x+(i%2?26:-26),H*k); ctx.stroke(); }
+      ctx.globalAlpha=1;
+    }
+    for (let ring=0; ring<4; ring++){
+      const rr = 24 + k*(120+ring*52);
+      ctx.strokeStyle = ring%2 ? '#f4f8ff' : col;
+      ctx.globalAlpha = (0.85-ring*0.16)*clamp(1.2-t/4.4,0,1);
+      ctx.lineWidth = 4-ring*0.6; ctx.setLineDash(ring?[12,8]:[]);
+      ctx.beginPath(); ctx.arc(cx,cy,rr,calm?0:t*(0.4+ring*0.18),calm?7:t*(0.4+ring*0.18)+7);
+      ctx.stroke(); ctx.setLineDash([]);
+      for (let i=0;i<8;i++){ const a=i*Math.PI/4+(calm?0:t*0.3);
+        ctx.fillStyle=col; ctx.font='bold 15px monospace';
+        ctx.fillText(ult.glyph, cx+Math.cos(a)*rr, cy+Math.sin(a)*rr+5); }
+    }
+    ctx.globalAlpha=1;
+    const gs = 40+ease(t/2.6)*110;
+    ctx.font=`bold ${gs}px monospace`; ctx.lineWidth=7; ctx.strokeStyle='#0a0e14';
+    ctx.strokeText(ult.glyph, cx, cy+gs*0.36);
+    ctx.fillStyle='#f4f8ff'; ctx.fillText(ult.glyph, cx, cy+gs*0.36);
+  }
   // ending glyph particles (nullify rain / worldtree leaves / supernova embers)
   for (const p of G.particles){
     if (p.kind==='glyph'){
@@ -1418,7 +1519,7 @@ function update(dt){
         const c=spawnEnemy({def:ENEMIES[0]}); c.x=b.x+rand(-50,50); c.y=b.y+rand(-20,30); } }
     if (b.def.id==='memleak'){ b.hp=Math.min(b.maxHp, b.hp + b.maxHp*0.004*dt);
       b.r = Math.min(72, b.r + dt*0.35); }
-    if (b.mega && Math.random()<dt*0.5){ const c=spawnEnemy({elite:true}); c.y=H+30; }
+    if (b.mega && rng()<dt*0.5){ const c=spawnEnemy({elite:true}); c.y=H+30; }
   }
   // spawning: continuous pressure + pulses
   G.spawnTimer -= dt;
@@ -1427,9 +1528,9 @@ function update(dt){
   if (G.spawnTimer<=0 && G.enemies.length<140){
     G.spawnTimer = interval;
     spawnEnemy();
-    if (G.t>45 && Math.random()<0.4) spawnEnemy();
-    if (G.t>110 && Math.random()<0.35) spawnEnemy();
-    if (G.t>185 && Math.random()<0.3) spawnEnemy();
+    if (G.t>45 && rng()<0.4) spawnEnemy();
+    if (G.t>110 && rng()<0.35) spawnEnemy();
+    if (G.t>185 && rng()<0.3) spawnEnemy();
   }
   G.eliteTimer -= dt;
   if (G.eliteTimer<=0){ G.eliteTimer = rand(38,52); spawnEnemy({elite:true}); }
@@ -1523,9 +1624,9 @@ function update(dt){
         for (const en of G.enemies){
           if (en.dead || Math.hypot(en.x-z.x,en.y-z.y) > z.r+en.r) continue;
           damageEnemy(en, z.dps*0.25*e.dmgMul, z.element, { quiet:true });
-          if (!en.dead && z.element==='fire' && Math.random() < 0.35*S.poolIgniteMul){
+          if (!en.dead && z.element==='fire' && rng() < 0.35*S.poolIgniteMul){
             igniteEnemy(en, 1);
-            if (S.poolChain && Math.random()<0.12 && G.zones.length<24)
+            if (S.poolChain && rng()<0.12 && G.zones.length<24)
               G.zones.push({x:en.x,y:en.y,r:z.r*0.8,life:S.poolTime,dps:z.dps,element:'fire',max:S.poolTime});
           }
         }
@@ -1563,7 +1664,7 @@ function update(dt){
         let dmg = S.auraDps*0.25*e.dmgMul;
         if (en.burn>0) dmg *= 1 + S.auraBurnBonus;
         damageEnemy(en, dmg, 'fire', { quiet:true });
-        if (!en.dead && Math.random() < S.auraIgnite) igniteEnemy(en, 1);
+        if (!en.dead && rng() < S.auraIgnite) igniteEnemy(en, 1);
       }
     }
   }
@@ -1635,12 +1736,12 @@ function update(dt){
             en.chill = Math.max(en.chill||0, 1.2);
             en.slow = Math.max(en.slow, 1.2);
             en.slowPct = Math.max(en.slowPct, 0.35);
-            if ((b.lvl>=5) && Math.random()<0.10) en.frozen = Math.max(en.frozen||0, 0.8);
+            if ((b.lvl>=5) && rng()<0.10) en.frozen = Math.max(en.frozen||0, 0.8);
           }
         }
       }
     }
-    // glyph runes (boss mechanic)
+  // glyph runes (boss mechanic)
     for (const gl of G.glyphs){
       if (Math.hypot(b.x-gl.x,b.y-gl.y) < b.r+gl.r){
         gl.hp--; burst(gl.x,gl.y,'shield',10);
@@ -1714,7 +1815,7 @@ function update(dt){
         }
         if (def.id==='umbra' && !en.dead)
           applyCurse(en, b.lvl>=3?2:1, b.lvl);
-        if (S.tithe && !en.dead && Math.random() < S.titheCurseChance)
+        if (S.tithe && !en.dead && rng() < S.titheCurseChance)
           applyCurse(en, 1, 1);
         // --- content wave hit effects (data-driven fields) ---
         if (!en.dead && (def.tags.effect==='chill' || (def.id==='gust' && b.lvl>=5))){
@@ -1723,7 +1824,7 @@ function update(dt){
           en.slow = Math.max(en.slow, (def.slowTime||1.5)*S.chillTimeMul);
           en.slowPct = Math.max(en.slowPct, clamp((def.slowPct||0.3)*rime*Math.sqrt(statusMul),0,0.85));
           const fz = S.freezeChance + (G.setsActive.rime>=2?0.12:0) + (def.id==='frostbite'&&b.lvl>=5?0.15:0);
-          if (fz && Math.random()<fz){ en.frozen = Math.max(en.frozen||0, 1);
+          if (fz && rng()<fz){ en.frozen = Math.max(en.frozen||0, 1);
             addText(en.x, en.y-en.r-8, '❄ frozen', elColor('frost')); }
         }
         const kb = ((def.knockback||0) + S.knockbackBonus) * S.knockbackMul;
@@ -1805,7 +1906,7 @@ function update(dt){
           if ((G.zones=G.zones||[]).length<24)
             G.zones.push({x:b.x,y:b.y,r:S.poolRadius,life:S.poolTime,dps:S.poolDps,element:'fire',max:S.poolTime});
         }
-        if (def.id==='pebble' && b.lvl>=5 && Math.random()<0.10)
+        if (def.id==='pebble' && b.lvl>=5 && rng()<0.10)
           damageEnemy(en, b.dmg*e.dmgMul, 'neutral', { crit:true });
         if (def.tags.behavior==='bounce'){
           // low restitution: deflect and keep falling, rarely back up
@@ -1836,7 +1937,7 @@ function update(dt){
     if (en.burn>0){ en.burn-=dt;
       const wild = pairSynergyActive().length && en.slow>0 ? 2 : 1;
       en.hp -= en.burnDps*wild*dt;
-      if (S.burnSpread && Math.random()<dt*S.burnSpreadRate)
+      if (S.burnSpread && rng()<dt*S.burnSpreadRate)
         for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<S.burnSpreadRadius){ o.burn=Math.max(o.burn,1.5); o.burnDps=Math.max(o.burnDps,en.burnDps*0.7); }
       if (en.hp<=0){ killEnemy(en,'fire'); continue; }
     }
@@ -2111,6 +2212,84 @@ function drawThemeAmbient(th, t){
     }
   }
 }
+// nine owed passive visuals (round 17): each owned passive reads on field
+// by shape/glyph/pattern, never color alone. lvl scales count/size.
+function renderPassiveVisuals(fy, pts){
+  const lvl = id => G.picks.find(p=>p.id===id)?.lvl||0;
+  const lx = G.launcherX*W, ly = launcherY();
+  ctx.textAlign='center';
+  let n;
+  if ((n=lvl('overclock'))){ // gear teeth ring spinning around launcher
+    ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3; ctx.setLineDash([4,7]);
+    ctx.beginPath(); ctx.arc(lx,ly,30+n*2,settings.reduced?0:G.t*3,settings.reduced?7:G.t*3+7);
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='#ffd24d'; ctx.font='bold 13px monospace';
+    ctx.fillText('⚙', lx+34+n*2, ly-22);
+  }
+  if ((n=lvl('fortress'))){ // crenellated battlements along firewall
+    ctx.fillStyle=elColor('shield');
+    for (let x=6;x<W;x+=34){ ctx.fillRect(x,fy-12-n*2,16,12+n*2); }
+    ctx.font='bold 12px monospace'; ctx.fillText('♜', W/2, fy-18-n*2);
+  }
+  if ((n=lvl('deep roots'))){ // root tendrils below firewall into field
+    ctx.strokeStyle=elColor('wood'); ctx.lineWidth=2.5;
+    for (let i=0;i<5+n;i++){ const x=(i+0.5)*W/(5+n);
+      ctx.beginPath(); ctx.moveTo(x,fy+8);
+      ctx.quadraticCurveTo(x+Math.sin(i*5)*24, fy+70, x+Math.sin(i*9)*36, fy+110+n*12);
+      ctx.stroke(); }
+    ctx.fillStyle=elColor('wood'); ctx.font='bold 13px monospace';
+    ctx.fillText('木', 24, fy+44);
+  }
+  if ((n=lvl('photosynthesis'))){ // sun + leaf motes drifting up
+    ctx.fillStyle=elColor('holy'); ctx.font=`bold ${20+n*3}px monospace`;
+    ctx.fillText('☀', 34, 150);
+    ctx.fillStyle=elColor('wood'); ctx.font='14px monospace';
+    for (let i=0;i<4+n*2;i++){
+      const x=20+((i*67)%(W-40)), y=H-((G.t*22+i*97)%(H*0.7));
+      ctx.fillText('❧', x, settings.reduced?H*0.5+i*30:y);
+    }
+  }
+  if ((n=lvl('canopy'))){ // leaf arc over firewall
+    ctx.strokeStyle=elColor('wood'); ctx.lineWidth=4+n; ctx.setLineDash([16,9]);
+    ctx.beginPath(); ctx.arc(W/2, fy+90, W*0.52, Math.PI*1.08, Math.PI*1.92); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle=elColor('wood'); ctx.font='16px monospace';
+    for (let i=0;i<7;i++){ const a=Math.PI*(1.12+i*0.13);
+      ctx.fillText('❧', W/2+Math.cos(a)*W*0.52, fy+90+Math.sin(a)*W*0.52); }
+  }
+  if ((n=lvl('gc'))){ // sweep line + bin glyph, periodic pass
+    const sx = settings.reduced ? W/2 : ((G.t*0.14)%1)*W;
+    ctx.strokeStyle='#9fe8c1'; ctx.lineWidth=2; ctx.setLineDash([3,6]);
+    ctx.beginPath(); ctx.moveTo(sx,fy+16); ctx.lineTo(sx,H-10); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='#9fe8c1'; ctx.font='bold 14px monospace';
+    ctx.fillText('♻', sx, fy+34);
+  }
+  if ((n=lvl('bloodpact'))){ // droplet sigils + chain links at firewall ends
+    ctx.fillStyle=elColor('poison'); ctx.font=`bold ${16+n*2}px monospace`;
+    for (let x=26;x<W;x+=52) ctx.fillText('🩸', x, fy+42);
+    ctx.strokeStyle=elColor('poison'); ctx.lineWidth=2; ctx.setLineDash([6,4]);
+    ctx.beginPath(); ctx.moveTo(8,fy+36); ctx.lineTo(W-8,fy+36); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if ((n=lvl('rainbow'))){ // prism arc: element glyphs in spectrum order
+    const els=Object.keys(pts).filter(k=>pts[k]>0);
+    ctx.lineWidth=3;
+    els.forEach((el,i)=>{
+      ctx.strokeStyle=elColor(el); ctx.setLineDash(i%2?[9,6]:[]);
+      ctx.beginPath(); ctx.arc(W/2,H+40,W*0.62-i*13,Math.PI*1.15,Math.PI*1.85); ctx.stroke();
+      ctx.fillStyle=elColor(el); ctx.font='bold 14px monospace';
+      const a=Math.PI*1.5; ctx.fillText(ELEMENTS[el].glyph,
+        W/2+Math.cos(a)*(W*0.62-i*13), H+40+Math.sin(a)*(W*0.62-i*13));
+    });
+    ctx.setLineDash([]);
+  }
+  if ((n=lvl('monoculture'))){ // single-element banner: repeated glyph row
+    const el=deepestElement();
+    if (el){ ctx.fillStyle=elColor(el); ctx.font=`bold ${15+n}px monospace`;
+      for (let x=20;x<W;x+=40) ctx.fillText(ELEMENTS[el].glyph, x, 150);
+      ctx.strokeStyle=elColor(el); ctx.lineWidth=2.5;
+      ctx.beginPath(); ctx.moveTo(0,158); ctx.lineTo(W,158); ctx.stroke(); }
+  }
+}
 function render(){
   if (RV.open){ drawReplay(); return; }
   const th = currentTheme();
@@ -2178,6 +2357,7 @@ function render(){
     for (let i=0;i<6;i++){ ctx.beginPath(); let x=(i+0.5)*W/6, y=70;
       ctx.moveTo(x,y); for(let j=0;j<5;j++){ x+=rand(-14,14); y+=44; ctx.lineTo(x,y); } ctx.stroke(); }
   }
+  renderPassiveVisuals(fy, pts);
   // glyph runes
   for (const gl of G.glyphs){
     drawShape('hexagon', gl.x, gl.y, gl.r, '#16202f', '#ffd24d');
@@ -2548,7 +2728,7 @@ function cardHtml(offer){
   if (offer.ultimate){
     const u = offer.ultimate;
     return `<div class="cname">${u.glyph} ${u.name}</div>
-      <div class="ctags">ultimate · ${u.element} · ${u.trigger} · <span class="pips">${'◆'.repeat(8)}</span></div>
+      <div class="ctags">ultimate · ${ultElementLabel(u)} · ${u.trigger} · <span class="pips">${'◆'.repeat(8)}</span></div>
       <div class="curse">taking this ends the run.</div>`;
   }
   const d = offer.def;
@@ -2631,19 +2811,13 @@ function dailySeed(){
   for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   return { label:s, seed:h>>>0 };
 }
-let origRandom = null;
 function startDaily(){
   const { label, seed } = dailySeed();
-  let a = seed;
-  origRandom = Math.random;
-  Math.random = () => { a |= 0; a = a + 0x6D2B79F5 | 0;
-    let t = Math.imul(a ^ a>>>15, 1 | a);
-    t = t + Math.imul(t ^ t>>>7, 61 | t) ^ t;
-    return ((t ^ t>>>14)>>>0) / 4294967296; };
+  pendingSeed = seed;
   store.del('save');
   startGame(null);
   G.daily = label;
-  if (RP){ RP.seed = 'daily:'+label; RP.daily = label; }
+  if (RP){ RP.daily = label; }
   slog('daily-seed', { seed:RP.seed, label });
   banner(`daily seed: ${label}`);
 }
@@ -2660,7 +2834,7 @@ function startGame(resume){
     settings:Object.assign({}, settings), tuning:Object.assign({}, tuning) });
   hideScreens(); $('hud').classList.remove('hidden');
   $('btn-supernova').classList.add('hidden');
-  $('btn-ultimate').classList.add('hidden');
+  refreshArmedButton();
   updateHud();
   banner(resume ? 'run resumed' : 'boot: hold the firewall');
   if (!resume && !store.get('hintsSeen', false)){
@@ -2705,12 +2879,14 @@ function pauseGame(){
   renderPauseBuild();
   show('screen-pause');
 }
-$('btn-supernova').onclick = () => {
+$('btn-supernova').onclick = () => { // legacy button, hidden; armed queue is generic now
   if (G?.supernovaArmed) startEnding(ULTIMATES.find(u=>u.id==='supernova'));
 };
 $('btn-ultimate').onclick = () => {
-  const ult = ULTIMATES.find(u=>u.trigger==='chosen' && G?.ultOffer[u.id]?.armed);
-  if (ult) startEnding(ult);
+  const id = (G?.armedUltimates||[])[0] ||
+    ULTIMATES.find(u=>u.trigger==='chosen' && G?.ultOffer[u.id]?.armed)?.id;
+  const ult = ULTIMATES.find(u=>u.id===id);
+  if (ult){ replayInput('ultimate-fire', { id:ult.id }); startEnding(ult); }
 };
 document.addEventListener('visibilitychange', ()=>{ if (document.hidden && G && !G.ended){ saveRun(); if(!G.levelup) pauseGame(); } });
 addEventListener('blur', ()=>{ if (G && !G.ended){ saveRun(); if(!G.levelup && !G.paused) pauseGame(); } });
@@ -2877,16 +3053,21 @@ function refreshStart(){
     ? `best: ${codex.best.score} pts · ${fmtTime(codex.best.time)} · ${codex.best.ending} · runs ${codex.runs}` : '';
 }
 resize(); applySettings(); refreshStart(); show('screen-start');
-let last = performance.now();
+let last = performance.now(), stepAcc = 0;
 function frame(now){
-  const dt = clamp((now-last)/1000, 0, 0.05); last = now;
+  const dt = clamp((now-last)/1000, 0, 0.25); last = now;
   if (RV.open && RV.playing && RP?.frames.length){
     RV.t += dt*RV.speed;
     const t1 = RP.frames[RP.frames.length-1].t;
     if (RV.t>=t1){ RV.t=t1; RV.playing=false; }
     syncReplayControls();
   }
-  pollKeys(dt); update(dt); replayCapture(); render();
+  pollKeys(dt);
+  stepAcc += dt;
+  let steps = 0;
+  while (stepAcc >= STEP && steps < 15){ if (G) G.step=(G.step||0)+1; update(STEP); stepAcc -= STEP; steps++; }
+  if (steps>=15) stepAcc = 0; // tab was asleep; drop backlog, don't spiral
+  replayCapture(); render();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

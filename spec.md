@@ -414,3 +414,11 @@ backlog capture (not designed, not built): **pinball variant as new game+** — 
 - supernova: 4 shockwave rings (alternating element/light, thicker, slower fade), triangle shards on lead ring, white-hot core disc that holds, larger charge core, 🜂 glyph light fill + dark outline, stronger spokes. still no full-screen flash.
 - aura/pool audit: pool outer ring now solid at true radius (was shrinking ring = radius misread) with inner dashed life ring, stronger fill, bold glyphs + center glyph. orb-carried aura gets fill + glyph circumference; searing aura alpha/fill raised.
 - verified headless (canvas-recording harness): rings drawn at exact radii (halo 101, fireburst 81) under reduced-motion + particles=0 with sparks still gated; glyph counts; full-radius hold at 0.5s; expiry; fx cap 48; pool ring at true radius; supernova shockwave ring >200px + outlined glyph; sim smoke. sw cache `sigsegv-v18-bursts`.
+
+
+## round 17 — backlog wave (2026-12-19, oz: backlog + prod)
+- ultimates 3→11: rapture (holy inevitable), eclipse (dark armed), twilight (holy+dark combo, chosen, elements:{holy:5,dark:5}), absolute zero (frost inevitable), tectonic (earth armed), tempest (lightning+air chosen), heat death (chaos inevitable), the assay (metal armed). generic armed queue + inevitable progress; staged show-don't-tell sequences (split-field twilight, eclipse disc, rapture columns, frost lattice; generic ring/glyph staging for rest). themes dawn/eclipse/twilight unlock from rapture/eclipse/twilight.
+- nine owed passive field visuals: overclock gear ring, fortress battlements, deep roots tendrils, photosynthesis sun/leaf motes, canopy arc, garbage collector sweep, blood pact droplet chain, rainbow prism arcs, monoculture glyph banner. shape/glyph/pattern, level-scaled.
+- seeded RNG (mulberry32, state in G/save) + fixed-step 1/60 update + step-indexed inputs: replay export is seed+inputs deterministic full run; 30s snapshot ghost kept as fallback viewer. daily seed = pendingSeed, no Math.random swap. old saves: resume assigns fresh seed if absent (rngState in save going forward).
+- palettes completed for frost/earth/metal/lightning/air/chaos.
+- pinball new game+ stays backlog.

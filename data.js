@@ -23,14 +23,14 @@ const ELEMENTS = {
 // palette only changes the color channel (spec §8). default is protanomaly-safe:
 // reds pushed bright toward orange/magenta, nothing important on the red-green axis.
 const PALETTES = {
-  protanomaly:   { neutral:'#c9d4e6', fire:'#ffb454', wood:'#7ee787', void:'#59d8ff', shield:'#e6eefc', poison:'#ff7ad9' , holy:'#ffe9a8', dark:'#b388ff' },
-  protanopia:    { neutral:'#c9d4e6', fire:'#ffc44d', wood:'#8fd0ff', void:'#4dd2ff', shield:'#f2f6ff', poison:'#ff8ae2' , holy:'#fff3b0', dark:'#c39bff' },
-  deuteranomaly: { neutral:'#c9d4e6', fire:'#ff9e4d', wood:'#ffe14d', void:'#59b7ff', shield:'#e6eefc', poison:'#ff7ad9' , holy:'#fff7cc', dark:'#7c6cff' },
-  deuteranopia:  { neutral:'#c9d4e6', fire:'#ffb84d', wood:'#fff06b', void:'#4da6ff', shield:'#f2f6ff', poison:'#ff8ae2' , holy:'#fff7cc', dark:'#7c6cff' },
-  tritanomaly:   { neutral:'#d8d8d8', fire:'#ff8a5c', wood:'#a8e063', void:'#ff7ad9', shield:'#ffffff', poison:'#b388ff' , holy:'#ffe9a8', dark:'#5c6cff' },
-  tritanopia:    { neutral:'#d8d8d8', fire:'#ff7a59', wood:'#c0e88a', void:'#ff6bd5', shield:'#ffffff', poison:'#c39bff' , holy:'#ffe9a8', dark:'#5c6cff' },
-  achromatopsia: { neutral:'#bdbdbd', fire:'#f2f2f2', wood:'#8a8a8a', void:'#d9d9d9', shield:'#ffffff', poison:'#6e6e6e' , holy:'#ffffff', dark:'#4d4d4d' },
-  standard:      { neutral:'#c9d4e6', fire:'#ff5c39', wood:'#4ade80', void:'#a78bfa', shield:'#e6eefc', poison:'#84cc16' , holy:'#ffd60a', dark:'#6d28d9' },
+  protanomaly:   { neutral:'#c9d4e6', fire:'#ffb454', wood:'#7ee787', void:'#59d8ff', shield:'#e6eefc', poison:'#ff7ad9' , holy:'#ffe9a8', dark:'#b388ff', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
+  protanopia:    { neutral:'#c9d4e6', fire:'#ffc44d', wood:'#8fd0ff', void:'#4dd2ff', shield:'#f2f6ff', poison:'#ff8ae2' , holy:'#fff3b0', dark:'#c39bff', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
+  deuteranomaly: { neutral:'#c9d4e6', fire:'#ff9e4d', wood:'#ffe14d', void:'#59b7ff', shield:'#e6eefc', poison:'#ff7ad9' , holy:'#fff7cc', dark:'#7c6cff', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
+  deuteranopia:  { neutral:'#c9d4e6', fire:'#ffb84d', wood:'#fff06b', void:'#4da6ff', shield:'#f2f6ff', poison:'#ff8ae2' , holy:'#fff7cc', dark:'#7c6cff', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
+  tritanomaly:   { neutral:'#d8d8d8', fire:'#ff8a5c', wood:'#a8e063', void:'#ff7ad9', shield:'#ffffff', poison:'#b388ff' , holy:'#ffe9a8', dark:'#5c6cff', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
+  tritanopia:    { neutral:'#d8d8d8', fire:'#ff7a59', wood:'#c0e88a', void:'#ff6bd5', shield:'#ffffff', poison:'#c39bff' , holy:'#ffe9a8', dark:'#5c6cff', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
+  achromatopsia: { neutral:'#bdbdbd', fire:'#f2f2f2', wood:'#8a8a8a', void:'#d9d9d9', shield:'#ffffff', poison:'#6e6e6e' , holy:'#ffffff', dark:'#4d4d4d', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
+  standard:      { neutral:'#c9d4e6', fire:'#ff5c39', wood:'#4ade80', void:'#a78bfa', shield:'#e6eefc', poison:'#84cc16' , holy:'#ffd60a', dark:'#6d28d9', frost:'#a8e6ff', earth:'#c9a86a', metal:'#e8e8f0', lightning:'#ffe14d', air:'#b8f0e0', chaos:'#ff9de2' },
 };
 
 // affinity multipliers: attacker element -> defender affinity.
@@ -913,6 +913,22 @@ const ULTIMATES = [
   { id:'supernova', name:'supernova', element:'fire', trigger:'armed', gate:115, points:7,
     ending:'thermal shutdown', glyph:'🜂',
   },
+  { id:'rapture', name:'rapture', element:'holy', trigger:'inevitable', gate:115, points:7,
+    ending:'called home', glyph:'☀' },
+  { id:'eclipse', name:'eclipse', element:'dark', trigger:'armed', gate:115, points:7,
+    ending:'the light is spoken for', glyph:'☾' },
+  { id:'twilight', name:'twilight', element:'holy', elements:{holy:5,dark:5}, trigger:'chosen', gate:140, points:5,
+    ending:'both, neither', glyph:'◐' },
+  { id:'absolutezero', name:'absolute zero', element:'frost', trigger:'inevitable', gate:115, points:7,
+    ending:'entropy postponed', glyph:'❄' },
+  { id:'tectonic', name:'tectonic', element:'earth', trigger:'armed', gate:115, points:7,
+    ending:'the floor resigns', glyph:'🜃' },
+  { id:'tempest', name:'tempest', element:'lightning', elements:{lightning:5,air:4}, trigger:'chosen', gate:130, points:5,
+    ending:'weather, weaponized', glyph:'⚡' },
+  { id:'heatdeath', name:'heat death', element:'chaos', trigger:'inevitable', gate:150, points:8,
+    ending:'maximum entropy achieved', glyph:'✳' },
+  { id:'assays', name:'the assay', element:'metal', trigger:'armed', gate:115, points:7,
+    ending:'everything weighed', glyph:'金' },
 ];
 
 // ending-unlocked themes (oz round 8): each ultimate ending permanently
@@ -923,6 +939,9 @@ const THEMES = [
   { id:'void', name:'void', glyph:'∅', unlock:'nullify', bg:'#030405', grid:'rgba(160,170,185,0.05)' },
   { id:'wood', name:'wood', glyph:'木', unlock:'worldtree', bg:'#071008', grid:'rgba(126,231,135,0.06)' },
   { id:'thermal', name:'thermal', glyph:'🜂', unlock:'supernova', bg:'#120806', grid:'rgba(255,140,60,0.09)' },
+  { id:'dawn', name:'dawn', glyph:'☀', unlock:'rapture', bg:'#141106', grid:'rgba(255,233,168,0.08)' },
+  { id:'eclipse', name:'eclipse', glyph:'☾', unlock:'eclipse', bg:'#08060f', grid:'rgba(179,136,255,0.07)' },
+  { id:'twilight', name:'twilight', glyph:'◐', unlock:'twilight', bg:'#0d0a12', grid:'rgba(255,233,168,0.05)' },
 ];
 
 
