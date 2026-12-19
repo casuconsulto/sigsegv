@@ -72,7 +72,7 @@ function newRun(resume){
     treeProgress:0, ending:null, ended:false, paused:false, levelup:false,
     fireCount:0, echoTimer:4, daemonTimer:1.2, offlineTimer:30, offlineOrb:null, offlineUntil:0,
     setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, fwImpactGlyph:'✸', lastFwHit:null, shrapnel:[], impacts:0, wardTimer:6, rootsTimer:1,
-    ultOffer:{}, currentOffers:[],
+    ultOffer:{}, currentOffers:[], suppressUntil:0, suppressMag:0,
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
@@ -286,7 +286,7 @@ function applyOffer(offer){
     if (def.id==='duck'){ codex.secret = Math.max(codex.secret, G.picks.find(p=>p.id==='duck').lvl); store.set('codex',codex); }
   }
   rebuildStats();
-  if (def.id==='plating') G.armor = clamp(G.armor+25, 0, S.armorCap); // one-time grant, not in apply
+  if (def.id==='plating') gainArmor(25); // one-time grant, not in apply
   checkSets(); saveRun();
 }
 function checkSets(){
@@ -335,26 +335,35 @@ function spawnEnemy(force){
   const en = {
     def, affinity, x: rand(30, W-30), y: H + 30, r: def.radius,
     hp: def.hp*hpScale, maxHp: def.hp*hpScale, speed: def.speed*rand(0.85,1.15),
-    dmg: def.dmg * (1 + Math.max(0,t-160)/115) * (1 + Math.max(0,t-300)/70), xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
+    dmg: def.dmg * (1 + Math.max(0,t-160)/115) * (1 + Math.max(0,t-300)/70) * (1 + Math.max(0,t-480)/240), xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
     slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:false, name:null, armor:0, flash:0, curseStacks:0,
   };
   const affixChance = clamp(0.04 + t/600, 0, 0.4);
   if (Math.random() < affixChance) addAffix(en);
+  // anti-stall: past 8:00 a second affix roll ramps in (0% at 8:00 → 50% at 12:00)
+  if (t>=480 && Math.random() < clamp((t-480)/240,0,1)*0.5) addAffix(en);
   if (force?.elite){
     en.elite = true; en.name = choice(ELITE_NAMES);
     en.hp = en.maxHp = en.maxHp * 6; en.r *= 1.5; en.dmg *= 1.6; en.xp *= 6;
     addAffix(en); addAffix(en);
+    if (t>=480) addAffix(en, 'stripper'); // ⌫ elites strip armor on impact
     banner(`elite: ${en.name}`);
   }
   G.enemies.push(en);
   return en;
 }
-function addAffix(en){
+function addAffix(en, forceId){
   const w = rarityWeights(G.t, effStats().luck, 0);
-  const avail = AFFIXES.filter(a=>!en.affixes.some(x=>x.id===a.id));
+  const avail = AFFIXES.filter(a=>!en.affixes.some(x=>x.id===a.id)
+    && (!a.from || G.t>=a.from) && (!a.eliteOnly || en.elite));
   if (!avail.length) return;
-  let total = avail.reduce((a,x)=>a+(w[x.rarity]||1),0), r = Math.random()*total, aff = avail[0];
-  for (const a of avail){ r -= (w[a.rarity]||1); if (r<=0){ aff=a; break; } }
+  // past 8:00 the horde answers: anti-stall affixes weighted up as ramp grows
+  const weightOf = a => (w[a.rarity]||1) * (a.antiStall ? 1 + antiStallRamp()*5 : 1);
+  let aff = forceId ? avail.find(a=>a.id===forceId) : null;
+  if (!aff){
+    let total = avail.reduce((a,x)=>a+weightOf(x),0), r = Math.random()*total; aff = avail[0];
+    for (const a of avail){ r -= weightOf(a); if (r<=0){ aff=a; break; } }
+  }
   en.affixes.push(aff);
   if (aff.hpMul){ en.hp*=aff.hpMul; en.maxHp*=aff.hpMul; }
   if (aff.speedMul) en.speed*=aff.speedMul;
@@ -422,8 +431,8 @@ function damageEnemy(en, amount, element, opts={}){
     opts.crit ? '#ffd24d' : '#d7e3f4', opts.crit);
   const vamp = (opts.vampirePct||0) + S.vampirePct;
   if (vamp>0 && dmg>0){
-    G.armor = clamp(G.armor + dmg*vamp*0.35, 0, S.armorCap);
-    if (S.vampRepair) G.fw = clamp(G.fw + dmg*vamp*S.vampRepair, 0, G.fwMax);
+    gainArmor(dmg*vamp*0.35);
+    if (S.vampRepair) gainFw(dmg*vamp*S.vampRepair);
     if (!settings.reduced) G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.25, max:0.25});
   }
   if (en.hp<=0) killEnemy(en, element);
@@ -436,9 +445,9 @@ function killEnemy(en, element){
     let heal = S.absolutionHeal * (0.25 + missing) + (en.elite ? S.absolutionElite : 0);
     heal = Math.min(heal, G.absolutionBudget||0);
     G.absolutionBudget = Math.max(0, (G.absolutionBudget||0) - heal);
-    G.fw = clamp(G.fw + heal, 0, G.fwMax);
+    gainFw(heal);
     if (S.absolutionOverflow && G.fw>=G.fwMax-0.01)
-      G.armor = clamp(G.armor + heal*0.5, 0, S.armorCap);
+      gainArmor(heal*0.5);
     if (!settings.reduced && heal>0.2)
       G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.3, max:0.3, element:'holy'});
     if (S.absolutionCleanse)
@@ -464,8 +473,8 @@ function killEnemy(en, element){
   }
   if (S.cdRefundOnKill) for (const id of Object.keys(G.orbTimers))
     G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.cdRefundOnKill);
-  if (S.pactRepair) G.fw = clamp(G.fw + S.pactRepair, 0, G.fwMax);
-  if (en.elite && S.gcEliteArmor) G.armor = clamp(G.armor+S.gcEliteArmor, 0, S.armorCap);
+  if (S.pactRepair) gainFw(S.pactRepair);
+  if (en.elite && S.gcEliteArmor) gainArmor(S.gcEliteArmor);
   if (S.wildfirePop && en.burn>0 && !S.chainReaction){
     burst(en.x, en.y, 'fire', 14);
     for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<70)
@@ -495,19 +504,31 @@ function gainXp(n){
   G.xp += n * S.xpMul * tuning.xpRate;
   while (G.xp >= G.xpNext){
     G.xp -= G.xpNext; G.level++;
-    if (S.gcOverflow) G.armor = clamp(G.armor + Math.min(12, G.xp*0.6), 0, S.armorCap);
+    if (S.gcOverflow) gainArmor(Math.min(12, G.xp*0.6));
     G.xpNext = Math.round(6 + G.level*3.6 + G.level*G.level*0.12); // quadratic tail: lv40+ slows down
     G.pendingLevelups = (G.pendingLevelups||0)+1;
   }
 }
-function damageFirewall(amount, element, impactX, sourceGlyph){
+// anti-stall escalation (oz round 7): past 8:00 the horde fields answers to
+// armor/healing builds. ramp 0 at 8:00 → 1 at 12:00, keeps growing slowly after.
+function antiStallRamp(){ return G ? clamp((G.t-480)/240, 0, 1.5) : 0; }
+// repair suppression: temporary healing/armor-gain reduction, applied by
+// suppressor impacts. visible: ⊘ icon + % + timer on the firewall bar.
+function gainMul(){ return (G && G.t < (G.suppressUntil||0)) ? 1-(G.suppressMag||0) : 1; }
+function gainFw(n){ if (n>0) G.fw = clamp(G.fw + n*gainMul(), 0, G.fwMax); }
+function gainArmor(n){ if (n>0) G.armor = clamp(G.armor + n*gainMul(), 0, S.armorCap); }
+function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   const fwBefore = G.fw, armorBefore = G.armor;
   let dmg = amount * (S.impactMul||1);
   // attunement: deep element points resist that affinity's chewing (spec §3)
   const pts = elementPoints();
   if (element && pts[element]) dmg *= clamp(1 - pts[element]*0.012, 0.6, 1);
   if (S.stillness) dmg *= 1 - clamp(G.stillTime*S.stillRate/4,0,1)*S.stillBlockCap;
-  if (element==='poison'){ G.fw -= dmg; } // poison bypasses armor
+  if (opts.pierce){ // ⇓ armor-piercing: fraction bypasses armor entirely
+    const through = dmg*opts.pierce; G.fw -= through; dmg -= through;
+    const absorbed = Math.min(G.armor, dmg); G.armor-=absorbed; G.fw -= (dmg-absorbed);
+  }
+  else if (element==='poison'){ G.fw -= dmg; } // poison bypasses armor
   else if (element==='void'){
     const absorbed = Math.min(G.armor, dmg*0.5); G.armor-=absorbed; G.fw -= (dmg-absorbed);
   } else {
@@ -880,7 +901,7 @@ function update(dt){
     zd.active -= dt;
     if (zd.active<=0){
       const payout = choice(['repair','freeze','shower']);
-      if (payout==='repair'){ G.fw = clamp(G.fw + 18 + zd.meter*2, 0, G.fwMax); banner(`zero-day payout: firewall repaired (+${Math.round(18+zd.meter*2)})`); }
+      if (payout==='repair'){ gainFw(18 + zd.meter*2); banner(`zero-day payout: firewall repaired (+${Math.round(18+zd.meter*2)})`); }
       if (payout==='freeze'){ G.freezeUntil = G.t+4; banner('zero-day payout: horde frozen 4s'); }
       if (payout==='shower'){ for(let i=0;i<14;i++) setTimeout(()=>{ if(G&&!G.ended) fireOrb(findDef(choice(Object.keys(G.orbsOwned))), rand(30,W-30), launcherY(), true); }, i*70);
         banner('zero-day payout: orb shower'); }
@@ -936,7 +957,7 @@ function update(dt){
   if (S.stillRootsDps && G.stillTime>1){ G.rootsTimer-=dt; if (G.rootsTimer<=0){ G.rootsTimer=1;
     for (const en of G.enemies) if(!en.dead && en.y < firewallY()+130)
       damageEnemy(en, S.stillRootsDps*e.dmgMul, 'wood'); } }
-  if (S.fwRegen) G.fw = clamp(G.fw + S.fwRegen*dt, 0, G.fwMax);
+  if (S.fwRegen) gainFw(S.fwRegen*dt);
   if (S.absolution) G.absolutionBudget = Math.min(S.absolutionRate*1.5,
     (G.absolutionBudget||0) + S.absolutionRate*dt); // generous rail vs unkillable
   // aoe pool zones (napalm): left where fire orbs expire; element = effect
@@ -1086,10 +1107,10 @@ function update(dt){
           if (def.id==='thornseed' && b.lvl>=5) en.slow=Math.max(en.slow,1.2); // rooted-vuln window
         }
         if (def.tags.effect==='armor'){
-          G.armor = clamp(G.armor + def.armorPerHit*b.mods.effectMul, 0, S.armorCap);
-          if (def.id==='aegis' && b.lvl>=5) G.fw = clamp(G.fw+0.6, 0, G.fwMax);
+          gainArmor(def.armorPerHit*b.mods.effectMul);
+          if (def.id==='aegis' && b.lvl>=5) gainFw(0.6);
         }
-        if (def.id==='siphon' && b.lvl>=5) G.fw = clamp(G.fw+0.4, 0, G.fwMax);
+        if (def.id==='siphon' && b.lvl>=5) gainFw(0.4);
         if (def.id==='halo'){ // aoe burst, holy: cleanse + bonus vs dark/void
           const pr = (def.aoe?.radius||78) * (b.lvl>=2?1.3:1);
           const deep = b.lvl>=5 || G.setsActive.dawn>=2;
@@ -1170,7 +1191,24 @@ function update(dt){
         // impact: collide with the barricade, deal damage (armor first in
         // damageFirewall), get knocked back with weight by size
         en.y = targetY; G.impacts++;
-        damageFirewall(en.dmg, en.affinity, en.x, ELEMENTS[en.affinity]?.glyph || '✸');
+        const pierce = en.affixes.find(a=>a.pierce);
+        const suppress = en.affixes.find(a=>a.suppress);
+        const strip = en.affixes.find(a=>a.strip);
+        if (strip && G.armor>0){ // ⌫ strip armor first, attributed, then damage
+          const stripped = Math.min(G.armor, strip.strip + antiStallRamp()*25);
+          G.armor -= stripped;
+          addText(en.x, firewallY()-34, `⌫ armor -${Math.round(stripped)}`, '#ffd24d', true);
+          burst(en.x, firewallY(), 'shield', 16);
+        }
+        if (suppress){ // ⊘ repair suppression: mag ramps 45% → 85%
+          G.suppressMag = Math.max(G.t<(G.suppressUntil||0)?G.suppressMag||0:0,
+            clamp(0.45 + antiStallRamp()*0.4, 0, 0.85));
+          G.suppressUntil = G.t + suppress.suppress;
+          addText(en.x, firewallY()-34, `⊘ repair -${Math.round(G.suppressMag*100)}%`, '#c792ff', true);
+        }
+        damageFirewall(en.dmg, en.affinity, en.x,
+          pierce ? '⇓' : suppress ? '⊘' : strip ? '⌫' : (ELEMENTS[en.affinity]?.glyph || '✸'),
+          pierce ? { pierce: pierce.pierce } : {});
         burst(en.x, firewallY(), 'shield', en.boss?26:10);
         if (S.thorns>0){
           damageEnemy(en, S.thorns*e.dmgMul, 'shield');
@@ -1205,8 +1243,7 @@ function update(dt){
   G.fwFlash = Math.max(0, (G.fwFlash||0) - dt);
   G.stillTime = Math.abs(G.launcherVX)<4 ? G.stillTime+dt
     : (S.stillDecay ? Math.max(0, G.stillTime-dt*1.5) : 0);
-  if (S.armorRegen) G.armor = clamp(G.armor +
-    S.armorRegen * (S.canopySurge && G.armor<1 ? 3 : 1) * dt, 0, S.armorCap);
+  if (S.armorRegen) gainArmor(S.armorRegen * (S.canopySurge && G.armor<1 ? 3 : 1) * dt);
   checkUltimates(dt);
   if (G.pendingLevelups>0 && !G.ending){ G.pendingLevelups--; openLevelup(); }
   G.saveTimer -= dt;
@@ -1424,6 +1461,9 @@ function render(){
       ctx.lineTo(en.x+en.r,en.y+en.r); ctx.stroke(); }
     if (en.armor>0){ ctx.strokeStyle='#cfd8e6'; ctx.setLineDash([4,4]);
       ctx.beginPath(); ctx.arc(en.x,en.y,en.r+4,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    if (en.affixes.some(a=>a.antiStall)){ // dashed double ring: horde-adapted, readable in grayscale
+      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2; ctx.setLineDash([3,5]);
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+8,0,7); ctx.stroke(); ctx.setLineDash([]); }
     if (en.elite || en.hp<en.maxHp){
       const w = en.r*2, frac = clamp(en.hp/en.maxHp,0,1);
       ctx.fillStyle='#0d1420'; ctx.fillRect(en.x-w/2, en.y-en.r-9, w, 5);
@@ -1587,7 +1627,9 @@ function updateHud(){
   $('fwfill').style.width = clamp(G.fw/G.fwMax*100,0,100)+'%';
   $('armorfill').style.width = clamp(G.armor/Math.max(1,S.armorCap)*100,0,100)+'%';
   const hit = G.lastFwHit && G.t - G.lastFwHit.t < 1.6 ? G.lastFwHit : null;
-  $('fwlabel').textContent = `⬡ ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}${hit?` · -${Math.round(hit.amount)} ${hit.glyph}`:''}`;
+  const supp = G.t < (G.suppressUntil||0)
+    ? ` · ⊘ repair -${Math.round((G.suppressMag||0)*100)}% ${Math.ceil(G.suppressUntil-G.t)}s` : '';
+  $('fwlabel').textContent = `⬡ ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}${supp}${hit?` · -${Math.round(hit.amount)} ${hit.glyph}`:''}`;
   $('fwbar').classList.toggle('hit', (G.fwFlash||0) > 0);
   $('kills').textContent = `kills ${G.kills}`;
   const fams = familiesTouched();
@@ -1729,7 +1771,7 @@ function renderOffers(offers){
 $('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
 $('btn-skip').onclick = () => {
   declineOfferedUltimates();
-  if (!S.noRepair) G.fw = clamp(G.fw + G.fwMax*0.18, 0, G.fwMax);
+  if (!S.noRepair) gainFw(G.fwMax*0.18);
   G.levelup = false; hideScreens();
   if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
 };

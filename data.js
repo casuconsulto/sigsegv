@@ -526,6 +526,11 @@ const AFFIXES = [
   { id:'explosive', name:'explosive', rarity:'epic', glyph:'✸', explode:26 },
   { id:'vampiric', name:'vampiric', rarity:'epic', glyph:'♥', vampHeal:0.5 },
   { id:'mythic-affix', name:'anomalous process', rarity:'mythic', glyph:'☠', hpMul:2.6, speedMul:1.25, armor:20 },
+  // anti-stall escalation (oz round 7): horde answers defensive builds
+  // compositionally past 8:00 — player build is never nerfed, the horde adapts.
+  { id:'piercer', name:'armor-piercing', rarity:'rare', glyph:'⇓', from:480, pierce:0.65, antiStall:true },
+  { id:'suppressor', name:'repair-suppressing', rarity:'epic', glyph:'⊘', from:480, suppress:6, antiStall:true },
+  { id:'stripper', name:'armor-stripping', rarity:'epic', glyph:'⌫', from:480, strip:15, eliteOnly:true, antiStall:true },
 ];
 
 const ELITE_NAMES = ['rootkit','null pointer','fork bomb','pop-up imp','captcha golem','segfault','buffer overflow','zombie process','kernel panic','memory leak'];
@@ -541,6 +546,7 @@ const PHASES = [
   { at:110, name:'corruption',        banner:'warning: corruption spreading' },
   { at:170, name:'kernel panic',      banner:'warning: kernel panic approaches' },
   { at:240, name:'overclock',         banner:'warning: overclock — hold the line' },
+  { at:480, name:'horde adapts',      banner:'warning: horde adapts — ⇓ pierces armor · ⊘ suppresses repair · ⌫ strips armor' },
 ];
 
 // set bonuses: points-based, hidden until unlocked (spec §4).

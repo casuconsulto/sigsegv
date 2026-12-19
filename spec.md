@@ -324,3 +324,15 @@ backlog capture (not designed, not built): **pinball variant as new game+** — 
 - **off-center variability is curse-only** (`aimDeviationDeg`, uniform ±N° per shot, stacks additively): anomalous `rm -rf /` themed pool gains `misaligned barrel — shots deviate ±12° off center` (rolled per offer, shown on card like other curses); cursed `technical debt` negatives gain `shots deviate ±3°/level` (±15° at lv5, shown in negatives list). both together = ±27°, deliberately stupid.
 - visual: cursed launcher shows dashed deviation cone at true ±angle, barrel wobbles within it, `±N°` label under launcher. reduced motion keeps cone+label, drops wobble. not color/motion alone.
 - verified headless: 200 baseline shots at max launcher velocity = exactly 0.0000° (vx=0, vy>0); multi-shot x 194/210/226 all 0°; techdebt lv3 = ±9° (2000 shots max 9.00°, sd 5.22 vs uniform 5.20); misaligned = ±12° (max 12.00°); stacked = 27°; no-steer auto sim death 31–33s (smoke shape unchanged). sw cache `sigsegv-v8-straight-down`.
+
+### round 7 (oz, 2026-12-18 evening): anti-stall escalation
+
+- oz's run: 14:55, lv54, 4507 kills — healing/armor regen outpaced horde damage; he was steering into damage to end his own run. rule: **do not nerf the player build; the horde answers compositionally.**
+- past 8:00 (`horde adapts` phase, banner names the glyphs), ramp 0 at 8:00 → 1 at 12:00 (cap 1.5):
+  - **⇓ armor-piercing** affix (rare, from 480s): 65% of impact damage bypasses armor entirely. impact attribution glyph ⇓.
+  - **⊘ repair-suppressing** affix (epic, from 480s): impact suppresses all healing/armor gain by 45%→85% (ramp) for 6s, refresh on impact. all 15 gain sites route through `gainFw`/`gainArmor`. visible: floating `⊘ repair -N%`, firewall bar appends `⊘ repair -N% Ts`.
+  - **⌫ armor-stripping** (epic, elite-only, from 480s; elites past 8:00 always carry it): impact strips 15 + 25×ramp armor before damage, floating `⌫ armor -N` attributed.
+  - second affix roll ramps in past 8:00 (0% → 50% at 12:00); anti-stall affixes weighted ×(1+5×ramp) in affix rolls; impact damage gains another multiplier `1+(t-480)/240` past 8:00.
+  - anti-stall enemies wear a dashed double ring + affix glyph — readable in grayscale, not color alone.
+- before 8:00 nothing changes: affixes time-gated (`from:480`), impact formula identical, suppression impossible.
+- sim (headless, harness picks/steers worse than oz): oz's exact build preset at 6:00 (pebble6/boomerang6/aegis5/halo5/siphon5, gc4/overclock10/tithe6/rooted8/absolution3) parked center breached at 10:34, steered-to-densest at 10:20 — dies on its own ~2.5 min after adaptation starts, no self-help. normal auto-pick run died 8:11 lv37 with zero anti-stall sightings before 480s. suppression uptime after 480s was low (0–4%) in sim — pierce + impact scaling carried the breach; suppression is the answer when absolution/vampire healing is the stall engine. sw cache `sigsegv-v9-anti-stall`.
