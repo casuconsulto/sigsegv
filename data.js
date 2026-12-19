@@ -584,6 +584,16 @@ const ULTIMATES = [
   },
 ];
 
+// ending-unlocked themes (oz round 8): each ultimate ending permanently
+// unlocks a theme. reskins that feel like themselves — glyph fields, framing,
+// particles, css vars — not palette swaps. colorblind palette applies on top.
+const THEMES = [
+  { id:'glitch', name:'glitch', glyph:'▚', unlock:null, bg:'#0a0e14', grid:'rgba(89,216,255,0.07)' },
+  { id:'void', name:'void', glyph:'∅', unlock:'nullify', bg:'#030405', grid:'rgba(160,170,185,0.05)' },
+  { id:'wood', name:'wood', glyph:'木', unlock:'worldtree', bg:'#071008', grid:'rgba(126,231,135,0.06)' },
+  { id:'thermal', name:'thermal', glyph:'🜂', unlock:'supernova', bg:'#120806', grid:'rgba(255,140,60,0.09)' },
+];
+
 
 // orb leveling (oz round 3): multi-axis, not static +damage. mods are pure
 // functions of (def, lvl); twists are the per-orb qualitative beats shown on

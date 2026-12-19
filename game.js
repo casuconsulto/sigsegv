@@ -13,21 +13,31 @@ const store = {
   del(k){ try{ localStorage.removeItem('sigsegv.'+k); }catch(e){} },
 };
 const settings = Object.assign({
-  palette:'protanomaly', strength:100,
+  palette:'protanomaly', strength:100, theme:'glitch',
   reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
   shake:true, dmgnum:true, particles:1, textsize:1,
 }, store.get('settings', {}));
-const codex = Object.assign({ endings:{}, sets:{}, cursed:{}, secret:0, best:null, runs:0 }, store.get('codex', {}));
+const codex = Object.assign({ endings:{}, sets:{}, cursed:{}, secret:0, best:null, runs:0, themes:{} }, store.get('codex', {}));
 const tuning = Object.assign({}, TUNING_DEFAULTS, store.get('tuning', {}));
 
 function hexLerp(a,b,k){
   const pa=[1,3,5].map(i=>parseInt(a.slice(i,i+2),16)), pb=[1,3,5].map(i=>parseInt(b.slice(i,i+2),16));
   return '#'+pa.map((v,i)=>Math.round(v+(pb[i]-v)*k).toString(16).padStart(2,'0')).join('');
 }
+function themeUnlocked(id){
+  const th = THEMES.find(t=>t.id===id);
+  return !!th && (!th.unlock || !!codex.themes[th.unlock] || (codex.endings[th.unlock]||0)>0);
+}
+function currentTheme(){
+  return THEMES.find(t=>t.id===settings.theme && themeUnlocked(t.id)) || THEMES[0];
+}
 function elColor(el){
   const pal = PALETTES[settings.palette] || PALETTES.protanomaly;
   const base = PALETTES.standard[el] || '#fff';
-  return hexLerp(base, pal[el] || '#fff', settings.strength/100);
+  let col = hexLerp(base, pal[el] || '#fff', settings.strength/100);
+  if (settings.theme==='void' && themeUnlocked('void')) // void theme desaturates; glyph/shape identity untouched
+    col = hexLerp(col, '#9aa4b2', 0.55);
+  return col;
 }
 
 // ---------- game state ----------
@@ -607,7 +617,14 @@ function endRun(ult){
   if (G.ended) return; G.ended = true;
   store.del('save');
   codex.runs++;
-  if (ult) codex.endings[ult.id] = (codex.endings[ult.id]||0)+1;
+  let themeUnlockedNow = null;
+  if (ult){
+    codex.endings[ult.id] = (codex.endings[ult.id]||0)+1;
+    if (!codex.themes[ult.id]){
+      codex.themes[ult.id] = true;
+      themeUnlockedNow = THEMES.find(t=>t.unlock===ult.id);
+    }
+  }
   // cursed observed payoff recorded after the run (spec §5)
   for (const pick of G.picks){
     const def = findDef(pick.id);
@@ -626,7 +643,7 @@ score: ${score}
 orbs: ${Object.entries(G.orbsOwned).map(([id,l])=>`${findDef(id).name} lv${l}`).join(', ')}
 passives: ${G.picks.map(p=>`${findDef(p.id).name} lv${p.lvl}`).join(', ')||'none'}
 elements: ${Object.entries(pts).filter(([,v])=>v>0).map(([k,v])=>`${ELEMENTS[k].glyph}${v}`).join(' ')}
-sets: ${Object.keys(G.setsActive).join(', ')||'none'}`;
+sets: ${Object.keys(G.setsActive).join(', ')||'none'}${themeUnlockedNow?`\ntheme unlocked: ${themeUnlockedNow.name} ${themeUnlockedNow.glyph}`:''}`;
   show('screen-end'); $('hud').classList.add('hidden');
 }
 
@@ -1364,12 +1381,62 @@ function drawCooldowns(){
     }
   });
 }
+function drawThemeAmbient(th, t){
+  // theme set-dressing: glyph fields / framing / weather. deterministic hash
+  // positions; reduced motion = static frame, no drift, no tears.
+  const calm = settings.reduced;
+  ctx.textAlign='center';
+  if (th.id==='void'){
+    ctx.fillStyle='rgba(170,180,195,0.16)'; ctx.font='20px monospace';
+    for (let i=0;i<26;i++){
+      const x=eHash(i*3+1)*W, y=((eHash(i*7+2)*H + (calm?0:t*7*(0.4+eHash(i))))%(H+30))-15;
+      ctx.fillText('∅', x, y);
+    }
+    if (!calm && Math.floor(t*2)%7===0){ // screen-tear accent: one offset slice line
+      const y=eHash(Math.floor(t*2))*H;
+      ctx.fillStyle='rgba(200,210,225,0.10)'; ctx.fillRect(0,y,W,3);
+      ctx.fillStyle='rgba(200,210,225,0.5)'; ctx.font='12px monospace';
+      ctx.fillText('∅', eHash(Math.floor(t*2)+9)*W, y-4);
+    }
+  } else if (th.id==='wood'){
+    // canopy framing across the top, root edge patterns down both sides
+    ctx.fillStyle=elColor('wood'); ctx.font='22px monospace';
+    for (let x=14;x<W;x+=34) ctx.fillText('木', x, 26+((x/34)%2)*14);
+    ctx.strokeStyle=elColor('wood'); ctx.lineWidth=2; ctx.globalAlpha=0.55;
+    for (const sx of [6,W-6]){
+      ctx.beginPath(); ctx.moveTo(sx,0);
+      for (let y=0;y<=H;y+=46) ctx.lineTo(sx+Math.sin(y*0.05+sx)*9, y);
+      ctx.stroke();
+      for (let y=60;y<H;y+=92){ ctx.beginPath(); ctx.moveTo(sx,y);
+        ctx.lineTo(sx+(sx<W/2?26:-26), y+30); ctx.stroke(); }
+    }
+    ctx.globalAlpha=1;
+    ctx.font='15px monospace'; // leaf particles: 木 drifting down
+    for (let i=0;i<20;i++){
+      const x=(eHash(i*5+3)*W + (calm?0:Math.sin(t*0.7+i)*16)+W)%W;
+      const y=((eHash(i*11+4)*H + (calm?0:t*22*(0.5+eHash(i+40))))%(H+24))-12;
+      ctx.fillText('木', x, y);
+    }
+  } else if (th.id==='thermal'){
+    ctx.fillStyle=elColor('fire'); ctx.font='18px monospace';
+    for (const [x,y] of [[20,30],[W-20,30],[20,H-18],[W-20,H-18]]) ctx.fillText('🜂', x, y);
+    // ember rain: triangle embers falling, glyph-shaped not color-only
+    for (let i=0;i<30;i++){
+      const x=eHash(i*13+5)*W;
+      const y=((eHash(i*17+6)*H + (calm?0:t*55*(0.5+eHash(i+80))))%(H+20))-10;
+      drawShape('triangle', x, y, 3.5+eHash(i+9)*3, elColor('fire'));
+    }
+  }
+}
 function render(){
-  ctx.fillStyle = '#0a0e14'; ctx.fillRect(0,0,W,H);
-  // graph paper grid
-  ctx.strokeStyle = 'rgba(89,216,255,0.07)'; ctx.lineWidth = 1;
-  for (let x=0;x<W;x+=28){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
-  for (let y=0;y<H;y+=28){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  const th = currentTheme();
+  ctx.fillStyle = th.bg; ctx.fillRect(0,0,W,H);
+  // graph paper grid (thermal: denser heat grid)
+  ctx.strokeStyle = th.grid; ctx.lineWidth = 1;
+  const step = th.id==='thermal' ? 19 : 28;
+  for (let x=0;x<W;x+=step){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+  for (let y=0;y<H;y+=step){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  drawThemeAmbient(th, G ? G.t : performance.now()/1000);
   if (!G){ drawIdle(); return; }
   ctx.save();
   if (G.shake>0 && !settings.reduced) ctx.translate(rand(-G.shake,G.shake), rand(-G.shake,G.shake));
@@ -1823,6 +1890,7 @@ function renderCodex(){
     <div><h3>endings</h3><ul>${ult}</ul></div>
     <div><h3>set bonuses</h3><ul>${sets}</ul></div>
     <div><h3>cursed observations</h3><ul>${cursed}</ul></div>
+    <div><h3>themes</h3><ul>${THEMES.map(t=>`<li class="${themeUnlocked(t.id)?'':'locked'}">${themeUnlocked(t.id)?`${t.glyph} ${t.name}${settings.theme===t.id?' · active':''}`:'???'}</li>`).join('')}</ul></div>
     <div><h3>secret line</h3><ul><li class="${codex.secret?'':'locked'}">${codex.secret?`??? reached tier ${codex.secret}`:'???'}</li></ul></div>
     <div><h3>record</h3><ul><li>runs: ${codex.runs}</li>
     <li>best: ${codex.best?`${codex.best.score} pts · ${fmtTime(codex.best.time)} · ${codex.best.ending}`:'—'}</li></ul></div>`;
@@ -1838,8 +1906,23 @@ document.querySelectorAll('.btn-back').forEach(b=>b.onclick=()=>{
 });
 
 // settings wiring
+function renderThemeSelects(){
+  const sel = $('set-theme');
+  sel.innerHTML = THEMES.map(t=>themeUnlocked(t.id)
+    ? `<option value="${t.id}">${t.glyph} ${t.name}</option>`
+    : `<option value="${t.id}" disabled>???</option>`).join('');
+  sel.value = currentTheme().id;
+  $('home-themes').innerHTML = THEMES.map(t=>themeUnlocked(t.id)
+    ? `<button data-theme="${t.id}" class="${settings.theme===t.id?'theme-active':''}">${t.glyph} ${t.name}</button>`
+    : `<button disabled class="theme-locked">???</button>`).join('');
+  $('home-themes').querySelectorAll('button[data-theme]').forEach(b=>b.onclick=()=>{
+    settings.theme=b.dataset.theme; applySettings(); });
+}
 function applySettings(){
+  if (!themeUnlocked(settings.theme)) settings.theme='glitch';
   store.set('settings', settings);
+  document.body.dataset.theme = currentTheme().id;
+  renderThemeSelects();
   document.documentElement.style.setProperty('--cardscale', settings.textsize);
   $('set-palette').value = settings.palette;
   $('set-strength').value = settings.strength;
@@ -1852,6 +1935,7 @@ function applySettings(){
   $('palette-preview').innerHTML = Object.keys(ELEMENTS).map(el=>
     `<div style="background:${elColor(el)}" title="${el}">${ELEMENTS[el].glyph}</div>`).join('');
 }
+$('set-theme').onchange = e=>{ settings.theme=e.target.value; applySettings(); };
 $('set-palette').onchange = e=>{ settings.palette=e.target.value; applySettings(); };
 $('set-strength').oninput = e=>{ settings.strength=+e.target.value; applySettings(); };
 $('set-reduced').onchange = e=>{ settings.reduced=e.target.checked; applySettings(); };
@@ -1926,6 +2010,7 @@ function pollKeys(dt){
 
 // ---------- boot / loop ----------
 function refreshStart(){
+  renderThemeSelects();
   $('btn-resume').classList.toggle('hidden', !store.get('save',null));
   $('best').textContent = codex.best
     ? `best: ${codex.best.score} pts · ${fmtTime(codex.best.time)} · ${codex.best.ending} · runs ${codex.runs}` : '';
@@ -1945,4 +2030,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   ultimates:ULTIMATES, data:{ORBS,PASSIVES,ANOMALOUS,CURSED,SECRET,ENEMIES},
   requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall,
   endingDuration:ENDING_DURATION, statsRaw:()=>S,
-  update, render, newRun, findDef, codex:()=>codex };
+  update, render, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
+  settings:()=>settings, applySettings, endRun, store };
