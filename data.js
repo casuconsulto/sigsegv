@@ -79,11 +79,13 @@ const ORBS = [
     desc:'a plain rock. bounces through the horde.',
     visual:'plain circle, short dotted trail' },
   { id:'ember', name:'ember', kind:'orb', rarity:'common', family:'pyro',
+    provides:['burn'],
     tags:{ element:'fire', behavior:'bounce', effect:'burn', trigger:'on-hit' },
     dmg:6, cooldown:0.8, speed:410, radius:7, hits:5, burnDps:4, burnTime:2.5,
     desc:'sets what it touches burning.',
     visual:'triangle orb, flame-shaped particles' },
   { id:'seed', name:'seed', kind:'orb', rarity:'common', family:'verdant',
+    provides:['root-slow'],
     tags:{ element:'wood', behavior:'bounce', effect:'root-slow', trigger:'on-hit' },
     dmg:5, cooldown:0.9, speed:390, radius:7, hits:6, slowPct:0.45, slowTime:2,
     desc:'roots what it touches: slowed, sprouting.',
@@ -94,11 +96,13 @@ const ORBS = [
     desc:'pierces straight through. deletes a line of horde. partially ignores armor.',
     visual:'ring orb with slash, straight glyph trail' },
   { id:'aegis', name:'aegis orb', kind:'orb', rarity:'uncommon', family:'aegis',
+    provides:['armor'],
     tags:{ element:'shield', behavior:'bounce', effect:'armor', trigger:'on-hit' },
     dmg:2, cooldown:1.6, speed:360, radius:10, hits:4, armorPerHit:3,
     desc:'barely damages. every hit grants firewall armor.',
     visual:'big hexagon orb, plating grows on the firewall' },
   { id:'venom', name:'venom drop', kind:'orb', rarity:'uncommon', family:'venom',
+    provides:['venom'],
     tags:{ element:'poison', behavior:'bounce', effect:'venom', trigger:'on-hit' },
     dmg:4, cooldown:1.0, speed:400, radius:7, hits:5, venomDps:5, venomTime:3,
     desc:'poison stacks and drains. bypasses armor.',
@@ -109,11 +113,13 @@ const ORBS = [
     desc:'flies to the bottom, returns to the launcher, pierces both ways.',
     visual:'spinning chevron, arc trail' },
   { id:'siphon', name:'siphon', kind:'orb', rarity:'rare', family:'venom',
+    provides:['vampire'],
     tags:{ element:'void', behavior:'bounce', effect:'vampire', trigger:'on-hit' },
     dmg:8, cooldown:1.3, speed:420, radius:7, hits:5, vampirePct:0.25,
     desc:'vampire: a share of damage dealt returns as firewall armor.',
     visual:'ring orb, tether line back to the firewall on drain' },
   { id:'thornseed', name:'thorn seed', kind:'orb', rarity:'rare', family:'verdant',
+    provides:['root-slow'],
     tags:{ element:'wood', behavior:'pierce', effect:'root-slow', trigger:'on-hit' },
     dmg:9, cooldown:1.7, speed:480, radius:6, hits:99, slowPct:0.3, slowTime:1.6,
     desc:'piercing thorn that roots a whole lane.',
@@ -121,88 +127,228 @@ const ORBS = [
 ];
 
 // passives: stat boosts, rule-benders, tradeoffs. every one has a visual delta.
+// passives: stat boosts, rule-benders, tradeoffs. every one has a visual delta.
+// leveling is qualitative (oz round 3): `levels[lvl-1]` is the delta text for
+// taking that level, apply(s,g,lvl) applies exactly that level's delta (rebuild
+// calls it once per owned level, so apply must stay a pure stat derivation —
+// no one-time grants, no mutating run state beyond fwMax which rebuild resets).
+// `requires` gates dead-without-X content out of the offer pool until a
+// provider is in the build (see provides on orbs/passives).
 const PASSIVES = [
   { id:'sudo', name:'sudo', kind:'passive', rarity:'common', family:null,
     tags:{ element:'neutral', scaling:'damage', trigger:'periodic' },
     desc:'+18% damage. you are root now.', visual:'root glyph # orbits the launcher',
-    apply:s=>{ s.dmgMul *= 1.18; } },
+    levels:['+18% damage','+15% damage, cooldowns 4% faster','+5% crit chance (2×)',
+      '+20% damage, orbs 10% bigger','execute: enemies under 15% hp take +50% damage'],
+    beyond:'+12% damage, +2% crit chance',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.dmgMul*=1.18; else if(lvl===2){s.dmgMul*=1.15;s.cdMul*=0.96;}
+      else if(lvl===3)s.critChance+=0.05; else if(lvl===4){s.dmgMul*=1.20;s.orbRadiusMul*=1.10;}
+      else if(lvl===5)s.execute+=0.5; else {s.dmgMul*=1.12;s.critChance+=0.02;} } },
   { id:'overclock', name:'overclock', kind:'passive', rarity:'common', family:null,
     tags:{ element:'neutral', scaling:'cooldown', trigger:'periodic' },
     desc:'-12% orb cooldowns.', visual:'launcher ring spins faster, motion-blur trails',
-    apply:s=>{ s.cdMul *= 0.88; } },
+    levels:['cooldowns -12%','cooldowns -10%, orbs 8% faster','orbs survive +1 hit',
+      'cooldowns -12%, orbs 10% faster','kills refund 0.15s of every cooldown'],
+    beyond:'cooldowns -6%, orbs 5% faster',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.cdMul*=0.88; else if(lvl===2){s.cdMul*=0.90;s.orbSpeedMul*=1.08;}
+      else if(lvl===3)s.orbHitsBonus+=1; else if(lvl===4){s.cdMul*=0.88;s.orbSpeedMul*=1.10;}
+      else if(lvl===5)s.cdRefundOnKill+=0.15; else {s.cdMul*=0.94;s.orbSpeedMul*=1.05;} } },
   { id:'entropy', name:'entropy', kind:'passive', rarity:'uncommon', family:null,
     tags:{ element:'neutral', scaling:'luck', trigger:'periodic' },
     desc:'+3 luck: rarer offers, better jackpots.', visual:'sparkle motes around the launcher',
-    apply:s=>{ s.luck += 3; } },
+    levels:['+3 luck','+3 luck, zero-day slots fill twice as fast','pity builds twice as fast',
+      '+4 luck','+4 luck, pity also feeds zero-day meter'],
+    beyond:'+3 luck',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.luck+=3; else if(lvl===2){s.luck+=3;s.zeroDayBonus+=1;}
+      else if(lvl===3)s.pityRate*=2; else if(lvl===4)s.luck+=4;
+      else if(lvl===5){s.luck+=4;s.pityFeedsZeroDay=true;} else s.luck+=3; } },
   { id:'plating', name:'plating', kind:'passive', rarity:'common', family:'aegis',
+    provides:['armor'],
     tags:{ element:'shield', scaling:'defense', defense:'armor', trigger:'periodic' },
     desc:'+40 armor cap, +25 armor now.', visual:'extra plating segments on the firewall',
-    apply:(s,g)=>{ s.armorCap += 40; g.armor = Math.min(s.armorCap, g.armor + 25); } },
+    levels:['+40 armor cap, +25 armor now','+40 armor cap, armor regrows 0.5/s',
+      'firewall impact damage -15%','+60 armor cap, armor regrows +1/s',
+      'impacts reflect 8 thorn damage'],
+    beyond:'+40 armor cap, armor regrows +0.5/s',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.armorCap+=40; else if(lvl===2){s.armorCap+=40;s.armorRegen+=0.5;}
+      else if(lvl===3)s.impactMul*=0.85; else if(lvl===4){s.armorCap+=60;s.armorRegen+=1;}
+      else if(lvl===5)s.thorns+=8; else {s.armorCap+=40;s.armorRegen+=0.5;} } },
   { id:'fortress', name:'fortress theorem', kind:'passive', rarity:'rare', family:'aegis',
     tags:{ element:'shield', scaling:'defense', defense:'fortify', trigger:'periodic' },
     desc:'defense converts: +1% damage per 4 armor cap.', visual:'sigil ward ring thickens around the firewall',
-    apply:s=>{ s.fortress += 0.25; } },
+    levels:['+1% damage per 4 armor cap','conversion +50% stronger',
+      'current armor also converts (+1% per 8 armor held)','+30 armor cap, conversion +50%',
+      'ward pulse: every 6s, enemies near the firewall take damage'],
+    beyond:'conversion +25%, +20 armor cap',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.fortress+=0.25; else if(lvl===2)s.fortress*=1.5;
+      else if(lvl===3)s.fortressCurrent+=0.125; else if(lvl===4){s.armorCap+=30;s.fortress*=1.5;}
+      else if(lvl===5)s.wardPulse+=18; else {s.fortress*=1.25;s.armorCap+=20;} } },
   { id:'thorns', name:'thorns', kind:'passive', rarity:'uncommon', family:'aegis',
     tags:{ element:'shield', defense:'thorns', trigger:'on-breach' },
     desc:'enemies chewing the firewall take retribution damage.', visual:'spikes grow along the firewall line',
-    apply:s=>{ s.thorns += 9; } },
+    levels:['impacting enemies take 9 retribution','retribution +9, impact knockback +40%',
+      'retribution +12, impactors are rooted-slowed','retribution +16, knockback +40%',
+      'retribution splashes to neighbors of the impactor'],
+    beyond:'retribution +12, knockback +20%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.thorns+=9; else if(lvl===2){s.thorns+=9;s.thornsKbMul*=1.4;}
+      else if(lvl===3){s.thorns+=12;s.thornsSlow=true;} else if(lvl===4){s.thorns+=16;s.thornsKbMul*=1.4;}
+      else if(lvl===5)s.thornsSplash=true; else {s.thorns+=12;s.thornsKbMul*=1.2;} } },
   { id:'rooted', name:'rooted process', kind:'passive', rarity:'rare', family:'aegis',
     tags:{ element:'shield', defense:'block', trigger:'periodic' },
     desc:'standing still builds block: up to -60% firewall damage taken. moving resets it.',
     visual:'roots grow from the launcher while still; block pips fill',
-    apply:s=>{ s.stillness = true; } },
+    levels:['stillness builds block to -60% damage taken','block builds twice as fast, cap -70%',
+      'moving decays block instead of resetting it','at full block, +25% damage',
+      'roots damage enemies near the firewall while still'],
+    beyond:'block cap +5% (max -85%), builds faster',
+    apply:(s,g,lvl)=>{ s.stillness=true;
+      if(lvl===2){s.stillRate*=2;s.stillBlockCap=0.70;}
+      else if(lvl===3)s.stillDecay=true; else if(lvl===4)s.stillDmg+=0.25;
+      else if(lvl===5)s.stillRootsDps+=10;
+      else if(lvl>5){s.stillBlockCap=Math.min(0.85,s.stillBlockCap+0.05);s.stillRate*=1.25;} } },
   { id:'chainrxn', name:'chain reaction', kind:'passive', rarity:'rare', family:'pyro',
+    provides:['burn'], requires:{ effect:'burn', label:'burn source (e.g. ember orb)' },
     tags:{ element:'fire', effect:'burn', trigger:'on-kill' },
     desc:'burning enemies explode on death, igniting neighbors.', visual:'explosion rings with triangle shards',
-    apply:s=>{ s.chainReaction = true; } },
+    levels:['burning enemies explode on death, igniting neighbors','explosion radius +40%',
+      'explosions hit 60% harder and burn longer','explosions echo: a second, smaller blast',
+      'explosions leave the whole cluster burning'],
+    beyond:'explosion damage +40%, radius +20%',
+    apply:(s,g,lvl)=>{ s.chainReaction=true;
+      if(lvl===2)s.chainRadius*=1.4; else if(lvl===3){s.chainDmgMul*=1.6;s.chainBurnTime+=1.5;}
+      else if(lvl===4)s.chainEcho=true; else if(lvl===5)s.chainClusterBurn=true;
+      else if(lvl>5){s.chainDmgMul*=1.4;s.chainRadius*=1.2;} } },
   { id:'deep roots', name:'deep roots', kind:'passive', rarity:'uncommon', family:'verdant',
+    requires:{ effect:'root-slow', label:'root-slow source (e.g. seed orb)' },
     tags:{ element:'wood', effect:'root-slow', trigger:'on-hit' },
     desc:'root-slow is 50% stronger and lasts longer.', visual:'root tendrils get thicker and branch',
-    apply:s=>{ s.rootMul *= 1.5; } },
+    levels:['root-slow 50% stronger and longer','root-slow +40% again',
+      'rooted enemies take +20% damage from everything','root-slow spreads to neighbors on hit',
+      'rooted enemies near the firewall are dragged back down-field'],
+    beyond:'root-slow +30%, rooted vulnerability +10%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.rootMul*=1.5; else if(lvl===2)s.rootMul*=1.4;
+      else if(lvl===3)s.rootedVuln+=0.20; else if(lvl===4)s.rootSpread=true;
+      else if(lvl===5)s.rootDrag=true; else {s.rootMul*=1.3;s.rootedVuln+=0.10;} } },
   { id:'photosynthesis', name:'photosynthesis', kind:'passive', rarity:'uncommon', family:'verdant',
     tags:{ element:'wood', scaling:'xp', trigger:'periodic' },
     desc:'+15% xp, roots drink the light.', visual:'leaves sprout along the firewall line',
-    apply:s=>{ s.xpMul *= 1.15; } },
+    levels:['+15% xp','+15% xp, firewall regrows 0.4 hp/s','+20% xp',
+      'level-ups offer 4 cards instead of 3','firewall regrowth doubles, +15% xp'],
+    beyond:'+15% xp, firewall regrows +0.2 hp/s',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.xpMul*=1.15; else if(lvl===2){s.xpMul*=1.15;s.fwRegen+=0.4;}
+      else if(lvl===3)s.xpMul*=1.20; else if(lvl===4)s.offerBonus+=1;
+      else if(lvl===5){s.fwRegen*=2;s.xpMul*=1.15;} else {s.xpMul*=1.15;s.fwRegen+=0.2;} } },
   { id:'canopy', name:'canopy', kind:'passive', rarity:'rare', family:'verdant',
+    provides:['armor'],
     tags:{ element:'wood', defense:'armor', trigger:'periodic' },
     desc:'+30 armor cap; armor regrows 1/s.', visual:'canopy arc over the firewall, leaves falling',
-    apply:s=>{ s.armorCap += 30; s.armorRegen = (s.armorRegen||0) + 1; } },
+    levels:['+30 armor cap, armor regrows 1/s','+30 armor cap, regrowth +1/s',
+      'regrowth triples while armor is empty','+50 armor cap, regrowth +1.5/s',
+      'canopy absorbs explosive-affix blasts entirely'],
+    beyond:'+30 armor cap, regrowth +1/s',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.armorCap+=30;s.armorRegen+=1;}
+      else if(lvl===2){s.armorCap+=30;s.armorRegen+=1;}
+      else if(lvl===3)s.canopySurge=true; else if(lvl===4){s.armorCap+=50;s.armorRegen+=1.5;}
+      else if(lvl===5)s.canopyBlockExplode=true; else {s.armorCap+=30;s.armorRegen+=1;} } },
   { id:'fang', name:'vampire fang', kind:'passive', rarity:'rare', family:'venom',
+    provides:['vampire'],
     tags:{ element:'poison', effect:'vampire', trigger:'on-hit' },
     desc:'all orbs gain vampire: 8% of damage returns as armor.', visual:'tether threads from hits to the firewall',
-    apply:s=>{ s.vampirePct += 0.08; } },
+    levels:['all orbs gain vampire 8% (damage → armor)','vampire +6%',
+      'vampire also repairs firewall hp','vampire +8%, +30 armor cap',
+      'full armor: vampire overflow becomes bonus damage'],
+    beyond:'vampire +5%',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.vampirePct+=0.08; else if(lvl===2)s.vampirePct+=0.06;
+      else if(lvl===3)s.vampRepair+=0.10; else if(lvl===4){s.vampirePct+=0.08;s.armorCap+=30;}
+      else if(lvl===5)s.vampOverheal=true; else s.vampirePct+=0.05; } },
   { id:'checksum', name:'checksum', kind:'passive', rarity:'uncommon', family:'kinetic',
     tags:{ element:'neutral', scaling:'crit', trigger:'periodic' },
     desc:'every 11th orb fired crits for 3×.', visual:'the 11th orb is a big starred orb; counter pips under launcher',
-    apply:s=>{ s.checksum = true; } },
+    levels:['every 11th orb crits for 3×','every 9th orb crits','crits hit 4× and grow bigger',
+      'every 7th orb crits','checksum crits refund 0.5s of every cooldown'],
+    beyond:'crits 1 orb sooner (min every 5th), +0.5× crit damage',
+    apply:(s,g,lvl)=>{ s.checksum=true;
+      if(lvl===2)s.checksumEvery=9; else if(lvl===3)s.checksumMul=4;
+      else if(lvl===4)s.checksumEvery=7; else if(lvl===5)s.checksumRefund+=0.5;
+      else if(lvl>5){s.checksumEvery=Math.max(5,s.checksumEvery-1);s.checksumMul+=0.5;} } },
   { id:'echo', name:'echo', kind:'passive', rarity:'epic', family:'void',
     tags:{ element:'void', behavior:'summon', trigger:'periodic' },
     desc:'every 4s, a ghost copy of a random orb fires itself.', visual:'translucent echo launcher beside the real one',
-    apply:s=>{ s.echo = true; } },
+    levels:['every 4s a ghost orb fires itself','echo every 3.2s',
+      'echo copies your strongest orb','two ghost orbs per echo',
+      'echo every 2.4s, ghosts hit 50% harder'],
+    beyond:'echo 0.3s sooner (min 1.6s)',
+    apply:(s,g,lvl)=>{ s.echo=true;
+      if(lvl===2)s.echoInterval=3.2; else if(lvl===3)s.echoStrongest=true;
+      else if(lvl===4)s.echoCount=2; else if(lvl===5){s.echoInterval=2.4;s.echoDmgMul*=1.5;}
+      else if(lvl>5)s.echoInterval=Math.max(1.6,s.echoInterval-0.3); } },
   { id:'gc', name:'garbage collector', kind:'passive', rarity:'uncommon', family:null,
     tags:{ element:'neutral', scaling:'xp', trigger:'on-kill' },
     desc:'+25% xp. nothing is wasted.', visual:'xp motes stream from kills to the meter',
-    apply:s=>{ s.xpMul *= 1.25; } },
+    levels:['+25% xp','+20% xp, elite kills grant armor','xp overflow past a level-up becomes armor',
+      '+25% xp','+1 reroll at every level-up'],
+    beyond:'+20% xp',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.xpMul*=1.25; else if(lvl===2){s.xpMul*=1.20;s.gcEliteArmor+=20;}
+      else if(lvl===3)s.gcOverflow=true; else if(lvl===4)s.xpMul*=1.25;
+      else if(lvl===5)s.gcReroll=true; else s.xpMul*=1.20; } },
   { id:'bloodpact', name:'blood pact', kind:'passive', rarity:'rare', family:'venom',
     tags:{ element:'poison', scaling:'damage', trigger:'periodic' },
     desc:'+45% damage, -25% firewall max hp.', visual:'firewall line cracks and drips glyphs',
-    apply:(s,g)=>{ s.dmgMul *= 1.45; g.fwMax *= 0.75; g.fw = Math.min(g.fw, g.fwMax); } },
+    levels:['+45% damage, -25% firewall max hp','+25% damage, gain vampire 4%',
+      'execute: enemies under 20% hp take +60%','+35% damage, orbs 10% faster',
+      'the pact feeds: kills repair the firewall slightly'],
+    beyond:'+25% damage',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.dmgMul*=1.45;g.fwMax*=0.75;}
+      else if(lvl===2){s.dmgMul*=1.25;s.vampirePct+=0.04;}
+      else if(lvl===3)s.execute+=0.6; else if(lvl===4){s.dmgMul*=1.35;s.orbSpeedMul*=1.10;}
+      else if(lvl===5)s.pactRepair+=0.15; else s.dmgMul*=1.25; } },
   { id:'rainbow', name:'rainbow', kind:'passive', rarity:'epic', family:null,
     tags:{ element:'neutral', scaling:'damage', trigger:'periodic' },
     desc:'+12% damage per distinct element in your build.', visual:'prism shards orbit, one per element owned',
-    apply:s=>{ s.rainbow += 0.12; } },
+    levels:['+12% damage per distinct element','+8% more per element',
+      '+2 luck per distinct element','+10% more per element, orbs 5% bigger',
+      'prism: +5% crit chance, crits splash light (bonus damage)'],
+    beyond:'+6% per element, +1 luck per element',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.rainbow+=0.12; else if(lvl===2)s.rainbow+=0.08;
+      else if(lvl===3)s.rainbowLuck+=2; else if(lvl===4){s.rainbow+=0.10;s.orbRadiusMul*=1.05;}
+      else if(lvl===5){s.critChance+=0.05;s.prismSplash=true;}
+      else {s.rainbow+=0.06;s.rainbowLuck+=1;} } },
   { id:'monoculture', name:'monoculture', kind:'passive', rarity:'epic', family:null,
     tags:{ element:'neutral', scaling:'damage', trigger:'periodic' },
     desc:'+8% damage per point in your deepest element.', visual:'one huge glyph of your deepest element behind the launcher',
-    apply:s=>{ s.monoculture += 0.08; } },
+    levels:['+8% damage per point in your deepest element','+5% more per point',
+      'orbs of your deepest element cool down 25% faster','+6% more per point',
+      'deepest-element statuses (burn/venom/root) 60% stronger'],
+    beyond:'+4% per point',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.monoculture+=0.08; else if(lvl===2)s.monoculture+=0.05;
+      else if(lvl===3)s.monoCd+=0.25; else if(lvl===4)s.monoculture+=0.06;
+      else if(lvl===5)s.monoStatusMul*=1.6; else s.monoculture+=0.04; } },
   { id:'daemon', name:'daemon', kind:'passive', rarity:'legendary', family:'void',
     tags:{ element:'void', behavior:'summon', trigger:'periodic' },
     desc:'a daemon orbits the field, firing null shards on its own.', visual:'small ∅ daemon circling the field',
-    apply:s=>{ s.daemon = true; } },
+    levels:['a daemon orbits, firing a null shard every 1.2s',
+      'daemon fires every 0.95s and orbits faster',
+      'daemon fires 2 shards per volley',
+      'a second daemon joins, opposite phase',
+      'daemons fire every 0.7s, shards hit 60% harder'],
+    beyond:'daemons fire 0.05s sooner (min 0.45s), shards +20% damage',
+    apply:(s,g,lvl)=>{ s.daemon=true;
+      if(lvl===2){s.daemonInterval=0.95;s.daemonOrbitSpeed*=1.5;}
+      else if(lvl===3)s.daemonShards=2; else if(lvl===4)s.daemonCount=2;
+      else if(lvl===5){s.daemonInterval=0.7;s.daemonDmgMul*=1.6;}
+      else if(lvl>5){s.daemonInterval=Math.max(0.45,s.daemonInterval-0.05);s.daemonDmgMul*=1.2;} } },
   { id:'wildfire heart', name:'wildfire heart', kind:'passive', rarity:'mythic', family:'pyro',
+    provides:['burn'], requires:{ effect:'burn', label:'burn source (e.g. ember orb)' },
     tags:{ element:'fire', effect:'burn', trigger:'on-hit' },
     desc:'burn damage ×3 and burn spreads to nearby enemies.', visual:'firewall line itself smolders with triangle flames',
-    apply:s=>{ s.burnMul *= 3; s.burnSpread = true; } },
+    levels:['burn damage ×3, burn spreads to neighbors','burn ×1.8 more, spreads farther/faster',
+      'burning enemies move 25% slower','burning deaths pop for splash damage',
+      'igniting an enemy instantly ignites its neighbors'],
+    beyond:'burn damage ×1.6',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.burnMul*=3;s.burnSpread=true;}
+      else if(lvl===2){s.burnMul*=1.8;s.burnSpreadRadius*=1.6;s.burnSpreadRate*=1.8;}
+      else if(lvl===3)s.burnSlow+=0.25; else if(lvl===4)s.wildfirePop=true;
+      else if(lvl===5)s.burnInstantSpread=true; else s.burnMul*=1.6; } },
 ];
 
 // anomalous: game-breaking power, curses rolled per offer from a themed pool,
@@ -219,7 +365,13 @@ const ANOMALOUS = [
       { id:'c-speed', text:'curse: horde moves 15% faster', apply:s=>{ s.hordeSpeedMul*=1.15; } },
       { id:'c-offline', text:'curse: a random orb goes offline for 5s every 30s', apply:s=>{ s.orbOffline=true; } },
     ],
-    apply:s=>{ s.dmgMul *= 2.2; } },
+    levels:['damage ×2.2 (and the curses below)','damage ×1.5, cooldowns -15%',
+      'execute: enemies under 20% hp take +80%','damage ×1.6, orbs +1 hit, 10% bigger',
+      'kills refund 0.2s of every cooldown'],
+    beyond:'damage ×1.4',
+    apply:(s,g,lvl)=>{ if(lvl===1)s.dmgMul*=2.2; else if(lvl===2){s.dmgMul*=1.5;s.cdMul*=0.85;}
+      else if(lvl===3)s.execute+=0.8; else if(lvl===4){s.dmgMul*=1.6;s.orbHitsBonus+=1;s.orbRadiusMul*=1.10;}
+      else if(lvl===5)s.cdRefundOnKill+=0.2; else s.dmgMul*=1.4; } },
 ];
 
 // cursed: card lists ONLY negatives. secret compounding upside, leveled to max
@@ -310,6 +462,51 @@ const ULTIMATES = [
     ending:'thermal shutdown', glyph:'🜂',
     desc:'armed. the launcher becomes a star when you fire it. every second you wait is greed.' },
 ];
+
+
+// orb leveling (oz round 3): multi-axis, not static +damage. mods are pure
+// functions of (def, lvl); twists are the per-orb qualitative beats shown on
+// duplicate cards. count>1 = extra projectiles per fire.
+const ORB_TWISTS = {
+  pebble:    ['+30% damage, cooldown -8%','bigger rock, +1 hit','throws 2 pebbles per fire','pebbles crit 10% of the time'],
+  ember:     ['burn 40% hotter, cooldown -8%','+1 hit, burn lasts longer','throws 2 embers per fire','embers ignite neighbors on hit'],
+  seed:      ['root-slow 35% stronger, cooldown -8%','+1 hit, bigger seed','throws 2 seeds per fire','roots spread to neighbors on hit'],
+  nullshard: ['+35% damage, faster shard','shard widens (bigger, still pierces)','fires 2 parallel shards','shards delete armor entirely'],
+  aegis:     ['+60% armor per hit, cooldown -8%','much bigger hex, +1 hit','throws 2 aegis orbs per fire','hits also repair firewall hp'],
+  venom:     ['venom 40% stronger, cooldown -8%','+1 hit, venom lasts longer','throws 2 venom drops per fire','venom splashes to a neighbor on hit'],
+  boomerang: ['+35% damage, faster return','throws 2 boomerangs','boomerangs grow and hit harder on return','3 boomerangs, wider arcs'],
+  siphon:    ['vampire share up, cooldown -8%','+1 hit, bigger ring','throws 2 siphons per fire','drain also repairs firewall hp'],
+  thornseed: ['root-slow stronger, +30% damage','thorn widens, faster','fires 2 parallel thorns','rooted enemies take +25% damage'],
+};
+function orbLevelMods(def, lvl){
+  const l = Math.max(1, lvl);
+  const m = {
+    dmgMul: 1 + 0.30*(l-1),
+    cdMul: Math.max(0.55, Math.pow(0.92, l-1)),
+    radiusMul: 1 + 0.07*(l-1),
+    speedMul: 1 + 0.04*(l-1),
+    hitsBonus: Math.floor((l-1)/2),
+    effectMul: 1 + 0.35*(l-1),
+    count: 1,
+  };
+  if (def.id==='boomerang') m.count = l>=5?3 : l>=3?2 : 1;
+  else if (def.tags.behavior==='pierce') m.count = l>=4?2 : 1;
+  else m.count = l>=4?2 : 1;
+  return m;
+}
+// delta text for taking `lvl` of a def (card + pause build view).
+function levelDeltaText(def, lvl){
+  if (!def) return '';
+  if (def.kind==='orb'){
+    if (lvl<=1) return def.desc;
+    const twists = ORB_TWISTS[def.id]||[];
+    return twists[lvl-2] || '+30% damage, cooldown -8%, status 35% stronger';
+  }
+  if (def.rarity==='cursed') return def.negatives(lvl).join(', ');
+  if (def.secret) return '???';
+  if (def.levels) return def.levels[lvl-1] || def.beyond || def.desc;
+  return def.desc;
+}
 
 // tuning defaults: hidden panel edits these live; values reportable (spec §10).
 const TUNING_DEFAULTS = {

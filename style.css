@@ -98,3 +98,4 @@ select, input[type=range] { font: inherit; background: var(--panel2); color: var
   background: rgba(17,24,38,.85); border: 1px dashed var(--accent); color: var(--accent);
   font-size: 11px; padding: 4px 10px; border-radius: 999px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.levelup-delta { color:#ffd24d; font-weight:700; }

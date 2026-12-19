@@ -33,15 +33,27 @@ function elColor(el){
 // ---------- game state ----------
 let G = null; // run state
 function baseStats(){
-  return { dmgMul:1, cdMul:1, luck:0, armorCap:60, fortress:0, thorns:0, stillness:false,
-    chainReaction:false, rootMul:1, vampirePct:0, checksum:false, echo:false, xpMul:1,
-    rainbow:0, monoculture:0, daemon:false, burnMul:1, burnSpread:false,
+  return { dmgMul:1, cdMul:1, luck:0, armorCap:60, fortress:0, fortressCurrent:0, wardPulse:0,
+    thorns:0, thornsKbMul:1, thornsSlow:false, thornsSplash:false,
+    stillness:false, stillRate:1, stillBlockCap:0.6, stillDecay:false, stillDmg:0, stillRootsDps:0,
+    chainReaction:false, chainRadius:90, chainDmgMul:1, chainBurnTime:2.5, chainEcho:false, chainClusterBurn:false,
+    rootMul:1, rootedVuln:0, rootSpread:false, rootDrag:false, vampirePct:0, vampRepair:0, vampOverheal:false,
+    checksum:false, checksumEvery:11, checksumMul:3, checksumRefund:0,
+    echo:false, echoInterval:4, echoCount:1, echoStrongest:false, echoDmgMul:1, xpMul:1,
+    rainbow:0, rainbowLuck:0, monoculture:0, monoCd:0, monoStatusMul:1,
+    daemon:false, daemonCount:1, daemonInterval:1.2, daemonShards:1, daemonOrbitSpeed:0.7, daemonDmgMul:1,
+    burnMul:1, burnSpread:false, burnSpreadRadius:60, burnSpreadRate:1.5, burnSlow:0,
+    wildfirePop:false, burnInstantSpread:false,
+    critChance:0, execute:0, orbSpeedMul:1, orbRadiusMul:1, orbHitsBonus:0, cdRefundOnKill:0,
+    impactMul:1, fwRegen:0, offerBonus:0, pityRate:1, zeroDayBonus:0, pityFeedsZeroDay:false,
+    canopySurge:false, canopyBlockExplode:false, gcEliteArmor:0, gcOverflow:false, gcReroll:false,
+    pactRepair:0, prismSplash:false,
     noRepair:false, hordeSpeedMul:1, orbOffline:false, ducks:0, armorRegen:0 };
 }
 function newRun(resume){
   G = {
     t:0, level:1, xp:0, xpNext:6, kills:0, rerolls:2, pity:0,
-    fwMax:tuning.firewallHp, fw:tuning.firewallHp, armor:0,
+    fwMax:tuning.firewallHp, fwMaxBase:tuning.firewallHp, fw:tuning.firewallHp, armor:0,
     launcherX:0.5, launcherVX:0, stillTime:0, shake:0,
     orbsOwned:{ pebble:1 }, orbTimers:{}, picks:[], // picks: {id, lvl, curses:[ids]}
     enemies:[], balls:[], particles:[], texts:[], glyphs:[], ducks:[],
@@ -51,7 +63,7 @@ function newRun(resume){
     guaranteedRare:false, nullifyOffered:false, supernovaArmed:false,
     treeProgress:0, ending:null, ended:false, paused:false, levelup:false,
     fireCount:0, echoTimer:4, daemonTimer:1.2, offlineTimer:30, offlineOrb:null, offlineUntil:0,
-    setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, impacts:0,
+    setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, impacts:0, wardTimer:6, rootsTimer:1,
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
     glyphs:[], ducks:[], ending:null, ended:false, paused:false, levelup:false });
@@ -66,6 +78,9 @@ let S = baseStats();
 function rebuildStats(){
   S = baseStats();
   if (!G) return;
+  // fwMax is derived: reset from base so blood pact / curses don't compound
+  // on every rebuild (apply must be a pure stat derivation).
+  G.fwMax = G.fwMaxBase || tuning.firewallHp;
   for (const pick of G.picks){
     const def = findDef(pick.id); if (!def) continue;
     for (let i=1;i<=pick.lvl;i++){
@@ -77,6 +92,7 @@ function rebuildStats(){
   }
   S.armorCap = Math.max(0, S.armorCap);
   G.armor = clamp(G.armor, 0, S.armorCap);
+  G.fw = clamp(G.fw, 0, G.fwMax);
 }
 // secret cursed payoff + dynamic conversions, computed live, never on the card
 function effStats(){
@@ -88,8 +104,13 @@ function effStats(){
     }
   }
   if (S.fortress) e.dmgMul *= 1 + S.fortress * (S.armorCap/100);
+  if (S.fortressCurrent) e.dmgMul *= 1 + S.fortressCurrent * (G.armor/100);
+  if (S.stillDmg && G.stillTime>=4/S.stillRate) e.dmgMul *= 1 + S.stillDmg;
+  if (S.vampOverheal && G.armor>=S.armorCap-0.5 && S.armorCap>0) e.dmgMul *= 1.25;
   const pts = elementPoints();
-  if (S.rainbow) e.dmgMul *= 1 + S.rainbow * Object.keys(pts).filter(k=>pts[k]>0).length;
+  const distinctEls = Object.keys(pts).filter(k=>pts[k]>0).length;
+  if (S.rainbow) e.dmgMul *= 1 + S.rainbow * distinctEls;
+  if (S.rainbowLuck) e.luck += S.rainbowLuck * distinctEls;
   if (S.monoculture) e.dmgMul *= 1 + S.monoculture * Math.max(0,...Object.values(pts));
   if (G.setsActive.masterofnone) { e.dmgMul *= G.setsActive.masterofnone>=2?1.4:1.2; e.luck += G.setsActive.masterofnone>=2?6:3; }
   e.luck += tuning.rarityLuck;
@@ -118,6 +139,31 @@ const familyCap = () => 3 + (G.t>=90?1:0) + (G.t>=180?1:0);
 const orbSlotCap = () => 1 + [30,75,130,200].filter(x=>G.t>=x).length;
 const passiveSlotCap = () => 2 + [60,150].filter(x=>G.t>=x).length;
 
+// ---------- prerequisites (oz round 3) ----------
+// dead-without-X content stays out of the pool until a provider is in build.
+function buildProvides(){
+  const provided = new Set();
+  for (const id of Object.keys(G.orbsOwned)){ const d=findDef(id); (d?.provides||[]).forEach(x=>provided.add(x)); }
+  for (const pick of G.picks){ const d=findDef(pick.id); (d?.provides||[]).forEach(x=>provided.add(x)); }
+  return provided;
+}
+function requiresMet(def){
+  if (!def.requires) return true;
+  return buildProvides().has(def.requires.effect);
+}
+function deepestElement(){
+  const pts = elementPoints();
+  let best=null, bestV=-1;
+  for (const [el,v] of Object.entries(pts)) if (v>bestV){ bestV=v; best=el; }
+  return best;
+}
+function orbCooldown(def, e){
+  const lvl = G.orbsOwned[def.id]||1;
+  let cd = def.cooldown * orbLevelMods(def,lvl).cdMul * (e||effStats()).cdMul;
+  if (S.monoCd && def.tags.element===deepestElement()) cd *= 1-S.monoCd;
+  return Math.max(0.08, cd);
+}
+
 // ---------- offers ----------
 function offerPool(){
   const fams = familiesTouched(), cap = familyCap();
@@ -126,12 +172,14 @@ function offerPool(){
   const orbCount = Object.keys(G.orbsOwned).length;
   for (const o of ORBS){
     if (!famOK(o)) continue;
+    if (!G.orbsOwned[o.id] && !requiresMet(o)) continue;
     if (G.orbsOwned[o.id] || orbCount < orbSlotCap()) pool.push(o);
   }
   const passiveCount = G.picks.length;
   for (const p of [...PASSIVES, ...ANOMALOUS, ...CURSED]){
     if (!famOK(p)) continue;
     const owned = G.picks.find(x=>x.id===p.id);
+    if (!owned && !requiresMet(p)) continue; // no dead picks (chain reaction w/o burn)
     if (owned && p.maxLevel && owned.lvl >= p.maxLevel && !G.picks.some(x=>findDef(x.id)?.rarity==='anomalous')) continue;
     if (owned || passiveCount < passiveSlotCap()) pool.push(p);
   }
@@ -177,7 +225,8 @@ function rollOffers(n){
     }
     offers.push(offer);
   }
-  if (offers.some(o=>o.def && RARITY_PIPS[o.def.rarity]>=4)) G.pity = 0; else G.pity++;
+  if (offers.some(o=>o.def && RARITY_PIPS[o.def.rarity]>=4)) G.pity = 0;
+  else { G.pity += S.pityRate||1; if (S.pityFeedsZeroDay) G.zeroDay.meter += 0.5; }
   G.guaranteedRare = false;
   return offers;
 }
@@ -192,7 +241,9 @@ function applyOffer(offer){
     else G.picks.push({ id:def.id, lvl:1, curses:(offer.curses||[]).map(c=>c.id) });
     if (def.id==='duck'){ codex.secret = Math.max(codex.secret, G.picks.find(p=>p.id==='duck').lvl); store.set('codex',codex); }
   }
-  rebuildStats(); checkSets(); saveRun();
+  rebuildStats();
+  if (def.id==='plating') G.armor = clamp(G.armor+25, 0, S.armorCap); // one-time grant, not in apply
+  checkSets(); saveRun();
 }
 function checkSets(){
   const pts = elementPoints();
@@ -233,11 +284,14 @@ function spawnEnemy(force){
   }
   const affinities = ['neutral','neutral','fire','wood','void','poison','shield'];
   const affinity = def.forceAffinity || (t<40 ? 'neutral' : choice(affinities));
-  const hpScale = (1 + t/70) * tuning.enemyHp; // gentler hp ramp offsets faster spawns
+  // horde catches up compositionally (oz balance goal): gentle early ramp,
+  // quadratic late escalation so qualitative leveling can't outrun it forever
+  const hpScale = (1 + t/65) * (1 + Math.pow(Math.max(0,t-150)/115, 2))
+    * (1 + Math.max(0,t-300)/55) * tuning.enemyHp; // overclock phase: even broken builds end
   const en = {
     def, affinity, x: rand(30, W-30), y: H + 30, r: def.radius,
     hp: def.hp*hpScale, maxHp: def.hp*hpScale, speed: def.speed*rand(0.85,1.15),
-    dmg: def.dmg, xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
+    dmg: def.dmg * (1 + Math.max(0,t-160)/115) * (1 + Math.max(0,t-300)/70), xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
     slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:false, name:null, armor:0, flash:0,
   };
   const affixChance = clamp(0.04 + t/600, 0, 0.4);
@@ -273,17 +327,29 @@ function spawnBoss(){
 }
 
 // ---------- combat ----------
-function fireOrb(def, fromX, fromY, ghost){
+function fireOrb(def, fromX, fromY, ghost, opts={}){
   const lvl = G.orbsOwned[def.id]||1;
+  const mods = orbLevelMods(def, lvl);
   G.fireCount++;
-  const crit = S.checksum && G.fireCount % 11 === 0;
-  const ang = rand(-0.16, 0.16) + clamp(G.launcherVX*0.0006,-0.3,0.3);
-  const sp = def.speed * tuning.orbSpeed;
-  G.balls.push({
-    def, x:fromX, y:fromY, vx:Math.sin(ang)*sp, vy:Math.cos(ang)*sp,
-    r:def.radius * (crit?1.7:1), hitsLeft:def.hits, life:6, crit, ghost:!!ghost,
-    dmg: def.dmg * (1 + 0.35*(lvl-1)) * (crit?3:1), hitCd:new Map(), returning:false, trail:[],
-  });
+  const checksumCrit = S.checksum && G.fireCount % S.checksumEvery === 0;
+  const crit = checksumCrit || Math.random() < S.critChance;
+  const critMul = checksumCrit ? S.checksumMul : 2;
+  if (checksumCrit && S.checksumRefund)
+    for (const id of Object.keys(G.orbTimers)) G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.checksumRefund);
+  const count = opts.count || mods.count;
+  const sp = def.speed * tuning.orbSpeed * mods.speedMul * S.orbSpeedMul;
+  for (let i=0;i<count;i++){
+    const spread = count>1 ? (i-(count-1)/2)*0.14 : 0;
+    const ang = rand(-0.16, 0.16) + clamp(G.launcherVX*0.0006,-0.3,0.3) + spread;
+    G.balls.push({
+      def, lvl, mods, x:fromX+(count>1?(i-(count-1)/2)*16:0), y:fromY,
+      vx:Math.sin(ang)*sp, vy:Math.cos(ang)*sp,
+      r:def.radius * mods.radiusMul * S.orbRadiusMul * (crit?1.7:1),
+      hitsLeft:def.hits + mods.hitsBonus + S.orbHitsBonus, life:6, crit, ghost:!!ghost,
+      dmg: def.dmg * mods.dmgMul * (crit?critMul:1) * (opts.dmgMul||1),
+      hitCd:new Map(), returning:false, trail:[],
+    });
+  }
 }
 function damageEnemy(en, amount, element, opts={}){
   if (en.hp<=0) return;
@@ -291,8 +357,12 @@ function damageEnemy(en, amount, element, opts={}){
     addText(en.x, en.y-en.r-8, 'shielded', '#cfd8e6'); return;
   }
   let dmg = amount * (AFFINITY[element]?.[en.affinity] ?? 1);
+  if (S.execute && en.hp < en.maxHp*0.2) dmg *= 1 + S.execute;
+  if (S.rootedVuln && en.slow>0) dmg *= 1 + S.rootedVuln;
+  if (S.prismSplash && opts.crit) dmg *= 1.3;
   if (en.affinity==='shield' && element!=='poison' && element!=='void') dmg *= 0.55;
   if (G.setsActive.kindling>=2 && en.burn>0) dmg *= 1.25;
+  if (opts.deleteArmor) en.armor = 0;
   if (en.armor>0 && element!=='poison'){
     const absorbed = Math.min(en.armor, dmg * (element==='void'?0.5:1));
     en.armor -= absorbed; dmg -= absorbed;
@@ -303,6 +373,7 @@ function damageEnemy(en, amount, element, opts={}){
   const vamp = (opts.vampirePct||0) + S.vampirePct;
   if (vamp>0 && dmg>0){
     G.armor = clamp(G.armor + dmg*vamp*0.35, 0, S.armorCap);
+    if (S.vampRepair) G.fw = clamp(G.fw + dmg*vamp*S.vampRepair, 0, G.fwMax);
     if (!settings.reduced) G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.25, max:0.25});
   }
   if (en.hp<=0) killEnemy(en, element);
@@ -317,14 +388,33 @@ function killEnemy(en, element){
     child.x = en.x+rand(-24,24); child.y = en.y+rand(-10,10);
     child.hp = child.maxHp = en.maxHp*0.35; child.r = 11;
   }
-  if (en.affixes.some(a=>a.explode)) damageFirewall(en.affixes.find(a=>a.explode).explode, 'fire');
+  if (en.affixes.some(a=>a.explode) && !S.canopyBlockExplode)
+    damageFirewall(en.affixes.find(a=>a.explode).explode, 'fire');
+  if (S.cdRefundOnKill) for (const id of Object.keys(G.orbTimers))
+    G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.cdRefundOnKill);
+  if (S.pactRepair) G.fw = clamp(G.fw + S.pactRepair, 0, G.fwMax);
+  if (en.elite && S.gcEliteArmor) G.armor = clamp(G.armor+S.gcEliteArmor, 0, S.armorCap);
+  if (S.wildfirePop && en.burn>0 && !S.chainReaction){
+    burst(en.x, en.y, 'fire', 14);
+    for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<70)
+      damageEnemy(o, 8*effStats().dmgMul, 'fire');
+  }
   if (S.chainReaction && en.burn>0){
     burst(en.x, en.y, 'fire', 22);
-    for (const other of G.enemies)
-      if (other!==en && !other.dead && Math.hypot(other.x-en.x,other.y-en.y)<90){
-        other.burn = 2.5; other.burnDps = Math.max(other.burnDps, 6*effStats().burnMul);
-        damageEnemy(other, 12*effStats().dmgMul, 'fire');
-      }
+    const blasts = S.chainEcho ? [1, 0.5] : [1];
+    for (const scale of blasts)
+      for (const other of G.enemies)
+        if (other!==en && !other.dead && Math.hypot(other.x-en.x,other.y-en.y)<S.chainRadius){
+          other.burn = Math.max(other.burn, S.chainBurnTime);
+          other.burnDps = Math.max(other.burnDps, 6*effStats().burnMul);
+          damageEnemy(other, 12*S.chainDmgMul*scale*effStats().dmgMul, 'fire');
+        }
+    if (S.chainClusterBurn)
+      for (const other of G.enemies)
+        if (!other.dead && Math.hypot(other.x-en.x,other.y-en.y)<S.chainRadius*1.4){
+          other.burn = Math.max(other.burn, S.chainBurnTime+1);
+          other.burnDps = Math.max(other.burnDps, 6*effStats().burnMul);
+        }
   }
   if (en.elite && !en.boss){ G.guaranteedRare = true; G.rerolls++; banner('elite down: rare+ guaranteed, +1 reroll'); }
   if (en.boss){ banner('captcha golem solved'); G.guaranteedRare = true; G.rerolls+=2; G.boss=null; }
@@ -333,16 +423,17 @@ function gainXp(n){
   G.xp += n * S.xpMul * tuning.xpRate;
   while (G.xp >= G.xpNext){
     G.xp -= G.xpNext; G.level++;
-    G.xpNext = Math.round(6 + G.level*3.6);
+    if (S.gcOverflow) G.armor = clamp(G.armor + Math.min(12, G.xp*0.6), 0, S.armorCap);
+    G.xpNext = Math.round(6 + G.level*3.6 + G.level*G.level*0.12); // quadratic tail: lv40+ slows down
     G.pendingLevelups = (G.pendingLevelups||0)+1;
   }
 }
 function damageFirewall(amount, element, impactX){
-  let dmg = amount;
+  let dmg = amount * (S.impactMul||1);
   // attunement: deep element points resist that affinity's chewing (spec §3)
   const pts = elementPoints();
   if (element && pts[element]) dmg *= clamp(1 - pts[element]*0.012, 0.6, 1);
-  if (S.stillness) dmg *= 1 - clamp(G.stillTime/4,0,1)*0.6;
+  if (S.stillness) dmg *= 1 - clamp(G.stillTime*S.stillRate/4,0,1)*S.stillBlockCap;
   if (element==='poison'){ G.fw -= dmg; } // poison bypasses armor
   else if (element==='void'){
     const absorbed = Math.min(G.armor, dmg*0.5); G.armor-=absorbed; G.fw -= (dmg-absorbed);
@@ -386,9 +477,10 @@ function checkUltimates(dt){
     // chosen (nullify) is injected into level-up offers by rollOffers
   }
 }
+const ENDING_DURATION = 4.8; // multi-second staged sequence, tap to skip after 0.8s
 function startEnding(ult){
   if (G.ending || G.ended) return;
-  G.ending = { ult, t:0 };
+  G.ending = { ult, t:0, seed:Math.random()*1000 };
   $('screen-levelup').classList.add('hidden'); G.levelup=false;
   $('btn-supernova').classList.add('hidden');
 }
@@ -419,6 +511,229 @@ sets: ${Object.keys(G.setsActive).join(', ')||'none'}`;
   show('screen-end'); $('hud').classList.add('hidden');
 }
 
+
+// deterministic hash for ending set-dressing (stable frame to frame)
+function eHash(n){ const x = Math.sin(n*127.1+311.7)*43758.5453; return x-Math.floor(x); }
+function updateEnding(dt){
+  const { ult, t } = G.ending;
+  const cx = W/2, cy = H*0.45, lx = G.launcherX*W, ly = launcherY();
+  const calm = settings.reduced;
+  const pull = (o, tx, ty, strength, swirl) => {
+    const dx = tx-o.x, dy = ty-o.y, d = Math.hypot(dx,dy)||1;
+    o.x += (dx/d*strength + -dy/d*swirl) * dt;
+    o.y += (dy/d*strength +  dx/d*swirl) * dt;
+  };
+  if (ult.id==='nullify'){
+    const strength = calm ? 40 : 60 + t*90; // vortex accelerates
+    for (const en of G.enemies) pull(en, cx, cy, strength, calm?0:strength*0.8);
+    for (const b of G.balls) pull(b, cx, cy, strength*1.6, calm?0:strength*1.2);
+    if (!calm && Math.random()<dt*22 && G.particles.length<420)
+      G.particles.push({kind:'glyph', glyph:choice(['∅','0','1','{','}',';','木','🜂','⬡','☠']),
+        x:rand(0,W), y:rand(0,H), life:rand(0.7,1.4), max:1.4, element:'void'});
+  } else if (ult.id==='worldtree'){
+    for (const en of G.enemies) en.y += 6*dt; // entombed, settling into wood
+    for (const b of G.balls){ b.vy += 120*dt; b.x+=b.vx*dt; b.y+=b.vy*dt; }
+    if (Math.random()<dt*10 && G.particles.length<420)
+      G.particles.push({kind:'glyph', glyph:'木', x:rand(0,W), y:rand(0,H*0.3),
+        vx:rand(-14,14), vy:rand(18,42), life:rand(1.2,2.2), max:2.2, element:'wood'});
+  } else if (ult.id==='supernova'){
+    if (t < 1.5){ // charge: everything leans into the collapsing star
+      for (const b of G.balls) pull(b, lx, ly, calm?30:130, calm?0:60);
+      for (const en of G.enemies) pull(en, lx, ly, calm?6:26, 0);
+    } else { // detonation: shockwave throws the field outward
+      const strength = calm ? 60 : Math.max(0, 520-(t-1.5)*180);
+      for (const en of G.enemies) pull(en, en.x+(en.x-lx), en.y+(en.y-ly)+200, strength, 0);
+      for (const b of G.balls) pull(b, b.x+(b.x-lx), b.y+(b.y-ly)+200, strength*1.4, 0);
+      if (Math.random()<dt*(calm?8:30) && G.particles.length<420)
+        G.particles.push({kind:'ember', x:rand(0,W), y:rand(0,H*0.7),
+          vx:rand(-30,30), vy:rand(24,80), life:rand(0.8,1.8), max:1.8, element:'fire'});
+    }
+  }
+  for (const p of G.particles){
+    p.life -= dt;
+    if (p.kind==='spark' || p.kind==='ember'){ p.x+=p.vx*dt; p.y+=p.vy*dt; }
+    if (p.kind==='glyph' && ult.id==='nullify') pull(p, cx, cy, calm?50:190, calm?0:150);
+    if (p.kind==='glyph' && ult.id==='worldtree'){ p.x+=(p.vx||0)*dt; p.y+=(p.vy||0)*dt; }
+  }
+  G.particles = G.particles.filter(p=>p.life>0);
+  if (settings.shake && !calm && ult.id==='supernova' && t>=1.5 && t<1.9) G.shake = 6;
+  G.shake = Math.max(0, G.shake - dt*22);
+}
+function renderEnding(lx, ly){
+  const { ult, t, seed } = G.ending;
+  const calm = settings.reduced;
+  const cx = W/2, cy = H*0.45;
+  const ease = x => { x=clamp(x,0,1); return x*x*(3-2*x); };
+  ctx.textAlign='center';
+  if (ult.id==='nullify'){
+    // stage 1: vortex rings + glyph rain collapsing into ø; stage 2: tears;
+    // stage 3: void + core dump. darkness is gradual, never a strobe.
+    const dark = ease((t-1.7)/2.0) * 0.97;
+    ctx.fillStyle=`rgba(0,0,0,${dark})`; ctx.fillRect(0,0,W,H);
+    for (let ring=0; ring<5; ring++){
+      const rr = Math.max(14, (1-ease(t/3.4))*(150+ring*46) + 18);
+      ctx.strokeStyle = elColor('void'); ctx.globalAlpha = 0.75-ring*0.12;
+      ctx.lineWidth = 3; ctx.setLineDash([14,10]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr, (calm?0:t*(0.7+ring*0.22))+ring, (calm?0:t*(0.7+ring*0.22))+ring+4.6);
+      ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = elColor('void'); ctx.font='15px monospace';
+    for (let i=0;i<42;i++){
+      const a0 = eHash(seed+i)*Math.PI*2, r0 = 90+eHash(seed+i+99)*Math.max(W,H)*0.55;
+      const k = ease(t/3.2);
+      const ang = a0 + (calm?0:k*2.6), rad = r0*(1-k)+16;
+      ctx.globalAlpha = 0.25+0.75*(1-k);
+      ctx.fillText(['∅','0','1','{','}',';','⬡','☠'][i%8],
+        cx+Math.cos(ang)*rad, cy+Math.sin(ang)*rad);
+    }
+    ctx.globalAlpha = 1;
+    if (!calm && t<3.1){ // screen tears: offset glitch slices
+      for (let i=0;i<7;i++){
+        const y = eHash(seed+500+i+Math.floor(t*9))*H;
+        ctx.fillStyle = i%2 ? 'rgba(89,216,255,0.20)' : 'rgba(255,122,217,0.16)';
+        ctx.fillRect(eHash(seed+i+Math.floor(t*9))*60-30, y, W, 3+eHash(seed+i)*9);
+      }
+    }
+    const glyphSize = 34 + ease(t/3.4)*(calm?90:150);
+    ctx.fillStyle='#d7e3f4'; ctx.font=`bold ${glyphSize}px monospace`;
+    ctx.fillText('∅', cx, cy+glyphSize*0.36);
+    if (t>3.25){ // core dump types itself into the void
+      const lines = ['nullify: level swallowed, player included',
+        'process exited with code 0', 'core dumped to /dev/null'];
+      ctx.font='14px monospace'; ctx.fillStyle='#8494ab';
+      lines.forEach((line,i)=>{
+        const shown = Math.floor(clamp((t-3.25-i*0.35)/0.5,0,1)*line.length);
+        if (shown>0) ctx.fillText(line.slice(0,shown), cx, H*0.66+i*22);
+      });
+    }
+  } else if (ult.id==='worldtree'){
+    ctx.fillStyle=`rgba(16,34,20,${ease(t/2.6)*0.72})`; ctx.fillRect(0,0,W,H);
+    // roots: seeded branching from the bottom, revealed by progress
+    const prog = ease(t/3.0);
+    ctx.strokeStyle = elColor('wood'); ctx.lineCap='round';
+    const branch = (x,y,ang,len,wid,depth,path) => {
+      if (depth<=0 || len<8) return;
+      const reveal = clamp(prog*1.5 - (5-depth)*0.16, 0, 1);
+      if (reveal<=0) return;
+      const x2 = x+Math.cos(ang)*len*reveal, y2 = y+Math.sin(ang)*len*reveal;
+      ctx.lineWidth = wid; ctx.globalAlpha = 0.55+depth*0.09;
+      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x2,y2); ctx.stroke();
+      const sway = calm?0:Math.sin(t*1.3+path)*0.03;
+      branch(x2,y2,ang-0.42+sway,len*0.74,Math.max(1,wid*0.66),depth-1,path*2+1);
+      branch(x2,y2,ang+0.38+sway,len*0.74,Math.max(1,wid*0.66),depth-1,path*2+2);
+    };
+    for (let i=0;i<5;i++)
+      branch((i+0.5)*W/5, H+6, -Math.PI/2+(eHash(seed+i)-0.5)*0.5, H*0.24, 7, 5, i+1);
+    ctx.globalAlpha = 1;
+    // trunk rises where the firewall stood; canopy blooms over the top
+    const trunkH = H*0.82*ease(t/3.2);
+    ctx.strokeStyle = elColor('wood'); ctx.lineWidth = 8+ease(t/3.2)*30;
+    ctx.beginPath(); ctx.moveTo(cx,H); ctx.lineTo(cx,H-trunkH); ctx.stroke();
+    const bloom = ease((t-1.2)/2.2);
+    if (bloom>0){
+      for (let i=0;i<26;i++){
+        const a = eHash(seed+700+i)*Math.PI*2, rr = eHash(seed+800+i)*W*0.46*bloom;
+        const x = cx+Math.cos(a)*rr, y = H*0.20+Math.sin(a)*rr*0.42;
+        ctx.globalAlpha = 0.35+0.5*eHash(seed+900+i);
+        drawShape('leaf', x, y, (10+eHash(seed+1000+i)*20)*bloom, elColor('wood'));
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = elColor('wood'); ctx.font=`bold ${26+bloom*34}px monospace`;
+      ctx.fillText('木', cx, H*0.24);
+    }
+    // enemies entombed: wood hatch boxes close over them (pattern, not color)
+    const entomb = ease((t-0.7)/2.0);
+    if (entomb>0){
+      ctx.strokeStyle = elColor('wood'); ctx.lineWidth = 2.5;
+      for (const en of G.enemies){
+        const r = en.r+7;
+        ctx.globalAlpha = entomb;
+        ctx.strokeRect(en.x-r, en.y-r, r*2, r*2);
+        ctx.beginPath();
+        ctx.moveTo(en.x-r, en.y+r); ctx.lineTo(en.x-r+2*r*entomb, en.y-r);
+        ctx.moveTo(en.x-r, en.y-r); ctx.lineTo(en.x-r+2*r*entomb, en.y+r);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+  } else if (ult.id==='supernova'){
+    if (t < 1.5){ // charge collapse: rings + spokes fall into a point
+      const k = ease(t/1.5);
+      for (let ring=0; ring<4; ring++){
+        const rr = Math.max(4, (1-k)*(170+ring*44));
+        ctx.strokeStyle = elColor('fire'); ctx.globalAlpha = 0.8-ring*0.15;
+        ctx.lineWidth = 3; ctx.setLineDash([12,8]);
+        ctx.beginPath(); ctx.arc(lx,ly,rr,calm?0:-t*1.4+ring,calm?0:-t*1.4+ring+4.8); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = elColor('fire'); ctx.lineWidth = 2;
+      for (let i=0;i<12;i++){
+        const a = i*Math.PI/6 + (calm?0:t*0.8);
+        const r1 = 30+(1-k)*150, r2 = r1+26;
+        ctx.beginPath();
+        ctx.moveTo(lx+Math.cos(a)*r1, ly+Math.sin(a)*r1);
+        ctx.lineTo(lx+Math.cos(a)*r2, ly+Math.sin(a)*r2); ctx.stroke();
+      }
+      const core = 26*(1-k)+4;
+      drawShape('triangle', lx, ly, core, '#fff3d6', elColor('fire'));
+      ctx.fillStyle='#d7e3f4'; ctx.font='bold 15px monospace';
+      ctx.fillText('critical mass', lx, ly+64);
+    } else { // detonation: shockwave rings, capped glow (no full-screen flash)
+      const dt2 = t-1.5;
+      const glowR = 60+dt2*(calm?190:340);
+      const grad = ctx.createRadialGradient(lx,ly,0,lx,ly,glowR);
+      grad.addColorStop(0,`rgba(255,243,214,${calm?0.30:0.55})`);
+      grad.addColorStop(0.55,`rgba(255,180,84,${calm?0.18:0.34})`);
+      grad.addColorStop(1,'rgba(255,92,57,0)');
+      ctx.fillStyle=grad; ctx.beginPath(); ctx.arc(lx,ly,glowR,0,7); ctx.fill();
+      for (let ring=0; ring<3; ring++){
+        const rr = Math.max(0, dt2*(calm?200:420) - ring*64);
+        if (rr<=0) continue;
+        ctx.strokeStyle = elColor('fire');
+        ctx.globalAlpha = clamp(1-dt2/2.6,0,1)*(0.95-ring*0.25);
+        ctx.lineWidth = 5-ring; ctx.setLineDash(ring?[10,8]:[]);
+        ctx.beginPath(); ctx.arc(lx,ly,rr,0,7); ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = elColor('fire'); ctx.lineWidth = 2.5;
+      const spokeLen = clamp(dt2*300,0,Math.max(W,H));
+      for (let i=0;i<16;i++){
+        const a = i*Math.PI/8;
+        ctx.globalAlpha = clamp(1-dt2/2.2,0,1)*0.7;
+        ctx.beginPath();
+        ctx.moveTo(lx+Math.cos(a)*40, ly+Math.sin(a)*40);
+        ctx.lineTo(lx+Math.cos(a)*spokeLen, ly+Math.sin(a)*spokeLen); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      const gs = 30+ease(dt2/1.8)*70;
+      ctx.fillStyle='#0a0e14'; ctx.font=`bold ${gs}px monospace`;
+      ctx.fillText('🜂', cx, H*0.42);
+      if (dt2>1.1){ ctx.fillStyle='#d7e3f4'; ctx.font='14px monospace';
+        ctx.fillText('ember field: nothing left to chew', cx, H*0.60); }
+    }
+  }
+  // ending glyph particles (nullify rain / worldtree leaves / supernova embers)
+  for (const p of G.particles){
+    if (p.kind==='glyph'){
+      ctx.fillStyle = elColor(p.element); ctx.globalAlpha = clamp(p.life/p.max,0,1);
+      ctx.font='16px monospace'; ctx.fillText(p.glyph, p.x, p.y); ctx.globalAlpha=1;
+    } else if (p.kind==='ember'){
+      ctx.fillStyle = elColor('fire'); ctx.globalAlpha = clamp(p.life/p.max,0,1);
+      drawShape('triangle', p.x, p.y, 4.5, elColor('fire')); ctx.globalAlpha=1;
+    }
+  }
+  if (t>3.45){
+    ctx.fillStyle='#d7e3f4'; ctx.font='bold 21px monospace';
+    ctx.fillText(ult.ending, cx, H*0.78);
+  }
+  if (t>0.8 && t<ENDING_DURATION-0.4){
+    ctx.fillStyle='rgba(215,227,244,0.75)'; ctx.font='13px monospace';
+    ctx.fillText('tap to skip ▸', cx, H-26);
+  }
+}
+
 // ---------- save / resume ----------
 function saveRun(){
   if (!G || G.ended) return;
@@ -441,7 +756,8 @@ function update(dt){
   if (!G || G.paused || G.levelup || G.ended) return;
   if (G.ending){
     G.ending.t += dt;
-    if (G.ending.t > 3.6) endRun(G.ending.ult);
+    updateEnding(dt);
+    if (G.ending.t > ENDING_DURATION) endRun(G.ending.ult);
     return;
   }
   G.t += dt;
@@ -489,15 +805,32 @@ function update(dt){
     G.orbTimers[id] = (G.orbTimers[id]||0) - dt;
     if (G.orbTimers[id]<=0){
       const def = findDef(id);
-      G.orbTimers[id] = def.cooldown * e.cdMul;
+      G.orbTimers[id] = orbCooldown(def, e);
       if (!(G.offlineOrb===id && G.t<G.offlineUntil))
         fireOrb(def, G.launcherX*W, launcherY());
     }
   }
-  if (S.echo){ G.echoTimer-=dt; if(G.echoTimer<=0){ G.echoTimer=4;
-    fireOrb(findDef(choice(Object.keys(G.orbsOwned))), G.launcherX*W+44, launcherY(), true); } }
-  if (S.daemon){ G.daemonTimer-=dt; if(G.daemonTimer<=0){ G.daemonTimer=1.2;
-    const a=G.t*0.7; fireOrb(findDef('nullshard'), W/2+Math.cos(a)*W*0.32, H*0.42+Math.sin(a)*70, true); } }
+  if (S.echo){ G.echoTimer-=dt; if(G.echoTimer<=0){ G.echoTimer=S.echoInterval;
+    const ids = Object.keys(G.orbsOwned);
+    const pickId = S.echoStrongest
+      ? ids.reduce((a,id)=>findDef(id).dmg>findDef(a).dmg?id:a, ids[0]) : choice(ids);
+    for (let i=0;i<S.echoCount;i++)
+      fireOrb(findDef(pickId), G.launcherX*W+44+(i? -88:0), launcherY(), true, { dmgMul:S.echoDmgMul }); } }
+  if (S.daemon){ G.daemonTimer-=dt; if(G.daemonTimer<=0){ G.daemonTimer=S.daemonInterval;
+    for (let i=0;i<S.daemonCount;i++){
+      const pos = daemonPos(i);
+      fireOrb(findDef('nullshard'), pos.x, pos.y, true,
+        { count:S.daemonShards, dmgMul:S.daemonDmgMul });
+    } } }
+  // ward pulse / still roots / firewall regrowth (passive level twists)
+  if (S.wardPulse){ G.wardTimer-=dt; if (G.wardTimer<=0){ G.wardTimer=6;
+    burst(W/2, firewallY()+30, 'shield', 18);
+    for (const en of G.enemies) if(!en.dead && en.y < firewallY()+110)
+      damageEnemy(en, S.wardPulse*e.dmgMul, 'shield'); } }
+  if (S.stillRootsDps && G.stillTime>1){ G.rootsTimer-=dt; if (G.rootsTimer<=0){ G.rootsTimer=1;
+    for (const en of G.enemies) if(!en.dead && en.y < firewallY()+130)
+      damageEnemy(en, S.stillRootsDps*e.dmgMul, 'wood'); } }
+  if (S.fwRegen) G.fw = clamp(G.fw + S.fwRegen*dt, 0, G.fwMax);
   // ducks (secret line): wander and peck; tier 4 = giant duck demolition
   const duckLvl = S.ducks||0;
   while (G.ducks.length < Math.min(duckLvl,3))
@@ -536,7 +869,7 @@ function update(dt){
       if (d<26) b.life=0;
     }
     if (b.y > H-8){
-      if (zd.active>0 && Math.abs(b.x - zd.x*W) < 44){ zd.meter++; burst(b.x, H-30, 'neutral', 6); }
+      if (zd.active>0 && Math.abs(b.x - zd.x*W) < 44){ zd.meter += 1 + S.zeroDayBonus; burst(b.x, H-30, 'neutral', 6); }
       if (b.def.tags.behavior!=='boomerang') b.life = 0;
     }
     // glyph runes (boss mechanic)
@@ -557,11 +890,38 @@ function update(dt){
         b.hitCd.set(en, G.t);
         const def = b.def;
         damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage, def.tags.element,
-          { crit:b.crit, vampirePct:def.vampirePct||0 });
-        if (def.tags.effect==='burn'){ en.burn=def.burnTime; en.burnDps=Math.max(en.burnDps, def.burnDps*e.burnMul); }
-        if (def.tags.effect==='venom'){ en.venom=def.venomTime; en.venomDps=Math.max(en.venomDps, def.venomDps); }
-        if (def.tags.effect==='root-slow'){ en.slow=def.slowTime*S.rootMul; en.slowPct=Math.max(en.slowPct, clamp(def.slowPct*S.rootMul,0,0.85)); }
-        if (def.tags.effect==='armor') G.armor = clamp(G.armor + def.armorPerHit, 0, S.armorCap);
+          { crit:b.crit, vampirePct:(def.vampirePct||0)*b.mods.effectMul, deleteArmor:def.id==='nullshard'&&b.lvl>=5 });
+        const statusMul = b.mods.effectMul * (S.monoStatusMul && def.tags.element===deepestElement() ? S.monoStatusMul : 1);
+        if (def.tags.effect==='burn'){
+          en.burn=def.burnTime*(1+0.15*(b.lvl-1));
+          en.burnDps=Math.max(en.burnDps, def.burnDps*statusMul*e.burnMul);
+          if (S.burnInstantSpread || (def.id==='ember' && b.lvl>=5))
+            for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<64){
+              o.burn=Math.max(o.burn,en.burn*0.7); o.burnDps=Math.max(o.burnDps,en.burnDps*0.7); }
+        }
+        if (def.tags.effect==='venom'){
+          en.venom=def.venomTime*(1+0.15*(b.lvl-1));
+          en.venomDps=Math.max(en.venomDps, def.venomDps*statusMul);
+          if (def.id==='venom' && b.lvl>=5){
+            const near = G.enemies.find(o=>o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<70);
+            if (near){ near.venom=Math.max(near.venom,en.venom*0.7); near.venomDps=Math.max(near.venomDps,en.venomDps*0.7); }
+          }
+        }
+        if (def.tags.effect==='root-slow'){
+          en.slow=def.slowTime*S.rootMul*statusMul;
+          en.slowPct=Math.max(en.slowPct, clamp(def.slowPct*S.rootMul*Math.sqrt(statusMul),0,0.85));
+          if (S.rootSpread || (def.id==='seed' && b.lvl>=5))
+            for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<64){
+              o.slow=Math.max(o.slow,en.slow*0.6); o.slowPct=Math.max(o.slowPct,en.slowPct*0.7); }
+          if (def.id==='thornseed' && b.lvl>=5) en.slow=Math.max(en.slow,1.2); // rooted-vuln window
+        }
+        if (def.tags.effect==='armor'){
+          G.armor = clamp(G.armor + def.armorPerHit*b.mods.effectMul, 0, S.armorCap);
+          if (def.id==='aegis' && b.lvl>=5) G.fw = clamp(G.fw+0.6, 0, G.fwMax);
+        }
+        if (def.id==='siphon' && b.lvl>=5) G.fw = clamp(G.fw+0.4, 0, G.fwMax);
+        if (def.id==='pebble' && b.lvl>=5 && Math.random()<0.10)
+          damageEnemy(en, b.dmg*e.dmgMul, 'neutral', { crit:true });
         if (def.tags.behavior==='bounce'){
           // low restitution: deflect and keep falling, rarely back up
           const nx=(b.x-en.x)/(d||1), ny=(b.y-en.y)/(d||1), s2=Math.hypot(b.vx,b.vy);
@@ -591,8 +951,8 @@ function update(dt){
     if (en.burn>0){ en.burn-=dt;
       const wild = pairSynergyActive().length && en.slow>0 ? 2 : 1;
       en.hp -= en.burnDps*wild*dt;
-      if (S.burnSpread && Math.random()<dt*1.5)
-        for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<60){ o.burn=Math.max(o.burn,1.5); o.burnDps=Math.max(o.burnDps,en.burnDps*0.7); }
+      if (S.burnSpread && Math.random()<dt*S.burnSpreadRate)
+        for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<S.burnSpreadRadius){ o.burn=Math.max(o.burn,1.5); o.burnDps=Math.max(o.burnDps,en.burnDps*0.7); }
       if (en.hp<=0){ killEnemy(en,'fire'); continue; }
     }
     if (en.venom>0){ en.venom-=dt; en.hp -= en.venomDps*dt; // poison bypasses armor
@@ -600,7 +960,9 @@ function update(dt){
     const regen = en.affixes.find(a=>a.regen);
     if (regen) en.hp = Math.min(en.maxHp, en.hp + regen.regen*dt);
     en.slow = Math.max(0, en.slow-dt); if (en.slow===0) en.slowPct=0;
-    const speedMul = (frozen?0:1) * (1-en.slowPct) * S.hordeSpeedMul * tuning.enemySpeed;
+    const speedMul = (frozen?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
+      * S.hordeSpeedMul * tuning.enemySpeed;
+    if (S.rootDrag && en.slow>0 && en.y < firewallY()+150) en.y += 14*dt;
     const targetY = firewallY() - en.r + 6;
     en.kbVy = en.kbVy||0; en.stun = Math.max(0,(en.stun||0)-dt);
     if (en.kbVy > 0){
@@ -617,11 +979,17 @@ function update(dt){
         en.y = targetY; G.impacts++;
         damageFirewall(en.dmg, en.affinity, en.x);
         burst(en.x, firewallY(), 'shield', en.boss?26:10);
-        if (S.thorns>0) damageEnemy(en, S.thorns*e.dmgMul, 'shield');
+        if (S.thorns>0){
+          damageEnemy(en, S.thorns*e.dmgMul, 'shield');
+          if (S.thornsSlow){ en.slow=Math.max(en.slow,1.6); en.slowPct=Math.max(en.slowPct,0.45); }
+          if (S.thornsSplash) for (const o of G.enemies)
+            if (o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<76)
+              damageEnemy(o, S.thorns*0.5*e.dmgMul, 'shield');
+        }
         const vamp = en.affixes.find(a=>a.vampHeal);
         if (vamp) en.hp = Math.min(en.maxHp, en.hp + en.dmg*vamp.vampHeal);
         const mass = clamp(en.r/16, 0.7, 2.6); // brutes/boss shove less, runners fly
-        en.kbVy = tuning.barricadeKnockback / mass;
+        en.kbVy = tuning.barricadeKnockback * S.thornsKbMul / mass;
         en.stun = tuning.barricadeStun * (en.boss?0.5:1);
         en.flash = Math.max(en.flash, 0.12);
       }
@@ -642,13 +1010,20 @@ function update(dt){
   G.texts = G.texts.filter(t=>t.life>0);
   G.shake = Math.max(0, G.shake - dt*22);
   G.fwFlash = Math.max(0, (G.fwFlash||0) - dt);
-  G.stillTime = Math.abs(G.launcherVX)<4 ? G.stillTime+dt : 0;
-  if (S.armorRegen) G.armor = clamp(G.armor + S.armorRegen*dt, 0, S.armorCap);
+  G.stillTime = Math.abs(G.launcherVX)<4 ? G.stillTime+dt
+    : (S.stillDecay ? Math.max(0, G.stillTime-dt*1.5) : 0);
+  if (S.armorRegen) G.armor = clamp(G.armor +
+    S.armorRegen * (S.canopySurge && G.armor<1 ? 3 : 1) * dt, 0, S.armorCap);
   checkUltimates(dt);
   if (G.pendingLevelups>0 && !G.ending){ G.pendingLevelups--; openLevelup(); }
   G.saveTimer -= dt;
   if (G.saveTimer<=0){ G.saveTimer=5; saveRun(); }
   updateHud();
+}
+
+function daemonPos(i){
+  const a = G.t*S.daemonOrbitSpeed + i*Math.PI; // second daemon: opposite phase
+  return { x:W/2+Math.cos(a)*W*0.32, y:H*0.42+Math.sin(a)*70 };
 }
 
 // ---------- render ----------
@@ -697,7 +1072,7 @@ function drawCooldowns(){
   ids.forEach((id,i)=>{
     const def = findDef(id), el = def.tags.element, col = elColor(el);
     const cx = startX + i*gap;
-    const cdTotal = Math.max(0.05, def.cooldown * e.cdMul);
+    const cdTotal = Math.max(0.05, orbCooldown(def, e));
     const remaining = clamp(G.orbTimers[id]||0, 0, cdTotal);
     const frac = 1 - remaining/cdTotal;
     const offline = G.offlineOrb===id && G.t<G.offlineUntil;
@@ -859,7 +1234,7 @@ function render(){
   if (S.luck>0) glyphs.push('✦'.repeat(Math.min(3,Math.ceil(S.luck/3))));
   if (S.echo) glyphs.push('∅echo');
   if (S.daemon) glyphs.push('daemon');
-  if (S.checksum) glyphs.push(`★${G.fireCount%11}/11`);
+  if (S.checksum) glyphs.push(`★${G.fireCount%S.checksumEvery}/${S.checksumEvery}`);
   ctx.fillStyle='#8494ab'; ctx.font='12px monospace';
   glyphs.forEach((g,i)=>ctx.fillText(g, lx, ly-48-i*15));
   if (S.stillness && G.stillTime>0.3){
@@ -869,8 +1244,14 @@ function render(){
     ctx.fillStyle=elColor('shield'); ctx.font='12px monospace';
     ctx.fillText(`block ${'▮'.repeat(Math.round(clamp(G.stillTime/4,0,1)*5))}`, lx, ly+92);
   }
-  if (S.daemon){ const a=G.t*0.7, dx=W/2+Math.cos(a)*W*0.32, dy=H*0.42+Math.sin(a)*70;
-    drawShape('ring', dx, dy, 13, elColor('void'), '#0a0e14'); }
+  if (S.daemon) for (let i=0;i<S.daemonCount;i++){
+    const pos = daemonPos(i);
+    drawShape('ring', pos.x, pos.y, 13, elColor('void'), '#0a0e14');
+    ctx.fillStyle=elColor('void'); ctx.font='bold 13px monospace'; ctx.textAlign='center';
+    ctx.fillText('∅', pos.x, pos.y+5);
+    for (let k=0;k<S.daemonShards;k++){ // shard pips = volley size, not color alone
+      ctx.beginPath(); ctx.arc(pos.x-8+k*16, pos.y-20, 3.5, 0, 7); ctx.fill(); }
+  }
   drawCooldowns();
   // anomalous glitch tear
   if (G.picks.some(p=>findDef(p.id)?.rarity==='anomalous') && !settings.reduced){
@@ -881,31 +1262,7 @@ function render(){
   ctx.textAlign='center';
   for (const t of G.texts){ ctx.fillStyle=t.color; ctx.globalAlpha=clamp(t.life/0.8,0,1);
     ctx.font=`bold ${t.big?20:13}px monospace`; ctx.fillText(t.str,t.x,t.y); ctx.globalAlpha=1; }
-  // ending sequences: parameterized by ultimate element/trigger
-  if (G.ending){
-    const { ult, t } = G.ending, k = clamp(t/3.2,0,1);
-    if (ult.id==='nullify'){
-      ctx.fillStyle=`rgba(0,0,0,${k})`; ctx.fillRect(0,0,W,H);
-      ctx.fillStyle='#d7e3f4'; ctx.font=`${40+k*120}px monospace`; ctx.textAlign='center';
-      ctx.fillText('∅', W/2, H/2);
-    } else if (ult.id==='supernova'){
-      const r = k*Math.max(W,H);
-      const grad = ctx.createRadialGradient(lx,ly,0,lx,ly,r);
-      grad.addColorStop(0,'rgba(255,255,240,0.98)'); grad.addColorStop(0.5,'rgba(255,180,84,0.85)');
-      grad.addColorStop(1,'rgba(255,92,57,0)');
-      ctx.fillStyle=grad; ctx.beginPath(); ctx.arc(lx,ly,r,0,7); ctx.fill();
-      ctx.fillStyle='#0a0e14'; ctx.font='bold 34px monospace'; ctx.textAlign='center';
-      if (k>0.55) ctx.fillText('🜂', W/2, H/2);
-    } else if (ult.id==='worldtree'){
-      ctx.fillStyle=`rgba(20,40,24,${k*0.75})`; ctx.fillRect(0,0,W,H);
-      ctx.strokeStyle=elColor('wood'); ctx.lineWidth=10+k*26;
-      ctx.beginPath(); ctx.moveTo(W/2,H); ctx.lineTo(W/2,H*(1-k*0.85)); ctx.stroke();
-      ctx.fillStyle=elColor('wood'); ctx.font='bold 44px monospace'; ctx.textAlign='center';
-      if (k>0.5) ctx.fillText('木', W/2, H*0.3);
-    }
-    if (k>0.6){ ctx.fillStyle='#d7e3f4'; ctx.font='bold 20px monospace'; ctx.textAlign='center';
-      ctx.fillText(ult.ending, W/2, H*0.72); }
-  }
+  if (G.ending) renderEnding(lx, ly);
   ctx.restore();
   // scanlines (static, reduced-motion safe)
   if (!settings.reduced){
@@ -956,8 +1313,11 @@ function renderPauseBuild(){
     .filter(Boolean).join(' · ');
   const orbs = Object.entries(G.orbsOwned).map(([id,lvl])=>{
     const d=findDef(id);
+    const m = orbLevelMods(d, lvl);
     return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${lvl}
-      <div class="dim">${tagLine(d)} · dmg ${d.dmg} · cooldown ${d.cooldown}s</div></li>`;
+      <div class="dim">${tagLine(d)} · dmg ${d.dmg}×${m.dmgMul.toFixed(2)} · cooldown ${d.cooldown}s×${m.cdMul.toFixed(2)} · ${m.count}/fire</div>
+      <div>now: ${levelDeltaText(d, lvl)}</div>
+      <div class="dim">next: ${levelDeltaText(d, lvl+1)}</div></li>`;
   }).join('') || '<li class="dim">none</li>';
   const passives = G.picks.map(pick=>{
     const d=findDef(pick.id);
@@ -967,8 +1327,12 @@ function renderPauseBuild(){
       const c=(d.cursePool||[]).find(x=>x.id===cid);
       return c?`<div class="curse">☠ ${c.text}</div>`:'';
     }).join('');
+    const reqLine = d.requires ? `<div class="dim">requires: ${d.requires.label} ✓</div>` : '';
+    const nowLine = d.secret ? '<div>???</div>'
+      : `<div>now: ${levelDeltaText(d, pick.lvl)}</div>
+         <div class="dim">next: ${levelDeltaText(d, pick.lvl+1)}</div>`;
     return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${pick.lvl}
-      <div class="dim">${tagLine(d)}</div><div>${d.desc}</div>${extra}</li>`;
+      <div class="dim">${tagLine(d)}</div>${reqLine}${nowLine}${extra}</li>`;
   }).join('') || '<li class="dim">none yet — level up and pick</li>';
   const fams = familiesTouched();
   const famLine = fams.size
@@ -1017,12 +1381,22 @@ function cardHtml(offer){
     `${ELEMENTS[d.tags.element].glyph} ${d.tags.element}`,
     d.tags.behavior, d.tags.effect, d.tags.trigger, d.tags.scaling, d.tags.defense].filter(Boolean).join(' · ');
   let body = '';
+  if (d.requires)
+    body += `<div class="ctags">requires: ${d.requires.label} ✓ in build</div>`;
   if (d.rarity==='cursed'){
     const nextLvl = ownedLvl+1;
-    body = `<div>${d.desc}</div>` + d.negatives(nextLvl).map(n=>`<div class="curse">${n}</div>`).join('');
+    body = `<div>${d.desc}</div>` + body + d.negatives(nextLvl).map(n=>`<div class="curse">${n}</div>`).join('');
+  } else if (ownedLvl>0){
+    // duplicate: state exactly what the next level does before picking
+    body += `<div class="levelup-delta">lv${ownedLvl}→${ownedLvl+1}: ${levelDeltaText(d, ownedLvl+1)}</div>`;
+    if (d.kind==='orb'){
+      const m = orbLevelMods(d, ownedLvl+1);
+      body += `<div class="ctags">dmg ×${m.dmgMul.toFixed(2)} · cooldown ×${m.cdMul.toFixed(2)} · ${m.count} per fire</div>`;
+    }
   } else {
-    body = `<div>${d.desc}</div>`;
-    if (d.kind==='orb') body += `<div class="ctags">dmg ${d.dmg} · cooldown ${d.cooldown}s${ownedLvl?' · level up: +35% dmg':''}</div>`;
+    body += `<div>${d.desc}</div>`;
+    if (d.kind==='orb') body += `<div class="ctags">dmg ${d.dmg} · cooldown ${d.cooldown}s</div>`;
+    else if (d.levels) body += `<div class="ctags">levels: ${d.levels.slice(1,3).join(' → ')} → …</div>`;
   }
   if (offer.curses) body += offer.curses.map(c=>`<div class="curse">☠ ${c.text}</div>`).join('');
   const pips = d.rarity==='cursed' ? '☠☠☠' : '◆'.repeat(RARITY_PIPS[d.rarity]) + '◇'.repeat(Math.max(0,6-RARITY_PIPS[d.rarity]));
@@ -1031,8 +1405,9 @@ function cardHtml(offer){
 }
 function openLevelup(){
   G.levelup = true;
+  if (S.gcReroll) G.rerolls++;
   $('levelup-title').textContent = `level ${G.level} — pick 1`;
-  renderOffers(rollOffers(3));
+  renderOffers(rollOffers(3 + (S.offerBonus||0)));
   show('screen-levelup');
 }
 function renderOffers(offers){
@@ -1052,7 +1427,7 @@ function renderOffers(offers){
   $('btn-reroll').disabled = G.rerolls<=0;
   $('btn-skip').textContent = S.noRepair ? 'skip (repair disabled by curse)' : 'skip → repair firewall +18%';
 }
-$('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; renderOffers(rollOffers(3)); } };
+$('btn-reroll').onclick = () => { if (G.rerolls>0){ G.rerolls--; renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
 $('btn-skip').onclick = () => {
   if (!S.noRepair) G.fw = clamp(G.fw + G.fwMax*0.18, 0, G.fwMax);
   G.levelup = false; hideScreens();
@@ -1168,7 +1543,10 @@ $('btn-tuning-reset').onclick = () => { Object.assign(tuning, TUNING_DEFAULTS); 
 
 // ---------- input: relative drag, mouse, keys ----------
 let drag = null;
-canvas.addEventListener('pointerdown', e=>{ drag={x:e.clientX, startX:G?G.launcherX:0.5}; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerdown', e=>{
+  if (G?.ending && G.ending.t>0.8){ endRun(G.ending.ult); return; } // skip after first beat
+  drag={x:e.clientX, startX:G?G.launcherX:0.5}; canvas.setPointerCapture(e.pointerId);
+});
 canvas.addEventListener('pointermove', e=>{
   if (!G) return;
   if (drag){
@@ -1185,6 +1563,7 @@ canvas.addEventListener('pointercancel', ()=>drag=null);
 const keys = {};
 addEventListener('keydown', e=>{
   keys[e.key.toLowerCase()] = true;
+  if (G?.ending && G.ending.t>0.8 && (e.key===' '||e.key==='Enter')){ endRun(G.ending.ult); return; }
   if (e.key==='Escape' || e.key.toLowerCase()==='p') G?.paused ? $('btn-unpause').click() : pauseGame();
   if (e.key.toLowerCase()==='t') $('btn-tune').click();
 });
@@ -1217,4 +1596,6 @@ requestAnimationFrame(frame);
 window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(),
   points:()=>elementPoints(), renderPauseBuild, pauseGame, offers:()=>rollOffers(3), apply:applyOffer,
   ultimates:ULTIMATES, data:{ORBS,PASSIVES,ANOMALOUS,CURSED,SECRET,ENEMIES},
+  requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding,
+  endingDuration:ENDING_DURATION, statsRaw:()=>S,
   update, render, newRun, findDef, codex:()=>codex };
