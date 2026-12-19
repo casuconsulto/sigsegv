@@ -9,20 +9,22 @@ const ELEMENTS = {
   void:    { glyph: '∅', shape: 'ring',     name: 'void' },
   shield:  { glyph: '⬡', shape: 'hexagon',  name: 'shield' },
   poison:  { glyph: '☠', shape: 'droplet',  name: 'poison' },
+  holy:    { glyph: '☀', shape: 'sun',      name: 'holy' },
+  dark:    { glyph: '☾', shape: 'crescent', name: 'dark' },
 };
 
 // colorblind palettes: element -> color. shapes/glyphs always carry identity;
 // palette only changes the color channel (spec §8). default is protanomaly-safe:
 // reds pushed bright toward orange/magenta, nothing important on the red-green axis.
 const PALETTES = {
-  protanomaly:   { neutral:'#c9d4e6', fire:'#ffb454', wood:'#7ee787', void:'#59d8ff', shield:'#e6eefc', poison:'#ff7ad9' },
-  protanopia:    { neutral:'#c9d4e6', fire:'#ffc44d', wood:'#8fd0ff', void:'#4dd2ff', shield:'#f2f6ff', poison:'#ff8ae2' },
-  deuteranomaly: { neutral:'#c9d4e6', fire:'#ff9e4d', wood:'#ffe14d', void:'#59b7ff', shield:'#e6eefc', poison:'#ff7ad9' },
-  deuteranopia:  { neutral:'#c9d4e6', fire:'#ffb84d', wood:'#fff06b', void:'#4da6ff', shield:'#f2f6ff', poison:'#ff8ae2' },
-  tritanomaly:   { neutral:'#d8d8d8', fire:'#ff8a5c', wood:'#a8e063', void:'#ff7ad9', shield:'#ffffff', poison:'#b388ff' },
-  tritanopia:    { neutral:'#d8d8d8', fire:'#ff7a59', wood:'#c0e88a', void:'#ff6bd5', shield:'#ffffff', poison:'#c39bff' },
-  achromatopsia: { neutral:'#bdbdbd', fire:'#f2f2f2', wood:'#8a8a8a', void:'#d9d9d9', shield:'#ffffff', poison:'#6e6e6e' },
-  standard:      { neutral:'#c9d4e6', fire:'#ff5c39', wood:'#4ade80', void:'#a78bfa', shield:'#e6eefc', poison:'#84cc16' },
+  protanomaly:   { neutral:'#c9d4e6', fire:'#ffb454', wood:'#7ee787', void:'#59d8ff', shield:'#e6eefc', poison:'#ff7ad9' , holy:'#ffe9a8', dark:'#b388ff' },
+  protanopia:    { neutral:'#c9d4e6', fire:'#ffc44d', wood:'#8fd0ff', void:'#4dd2ff', shield:'#f2f6ff', poison:'#ff8ae2' , holy:'#fff3b0', dark:'#c39bff' },
+  deuteranomaly: { neutral:'#c9d4e6', fire:'#ff9e4d', wood:'#ffe14d', void:'#59b7ff', shield:'#e6eefc', poison:'#ff7ad9' , holy:'#fff7cc', dark:'#7c6cff' },
+  deuteranopia:  { neutral:'#c9d4e6', fire:'#ffb84d', wood:'#fff06b', void:'#4da6ff', shield:'#f2f6ff', poison:'#ff8ae2' , holy:'#fff7cc', dark:'#7c6cff' },
+  tritanomaly:   { neutral:'#d8d8d8', fire:'#ff8a5c', wood:'#a8e063', void:'#ff7ad9', shield:'#ffffff', poison:'#b388ff' , holy:'#ffe9a8', dark:'#5c6cff' },
+  tritanopia:    { neutral:'#d8d8d8', fire:'#ff7a59', wood:'#c0e88a', void:'#ff6bd5', shield:'#ffffff', poison:'#c39bff' , holy:'#ffe9a8', dark:'#5c6cff' },
+  achromatopsia: { neutral:'#bdbdbd', fire:'#f2f2f2', wood:'#8a8a8a', void:'#d9d9d9', shield:'#ffffff', poison:'#6e6e6e' , holy:'#ffffff', dark:'#4d4d4d' },
+  standard:      { neutral:'#c9d4e6', fire:'#ff5c39', wood:'#4ade80', void:'#a78bfa', shield:'#e6eefc', poison:'#84cc16' , holy:'#ffd60a', dark:'#6d28d9' },
 };
 
 // affinity multipliers: attacker element -> defender affinity.
@@ -30,12 +32,14 @@ const PALETTES = {
 // crack shield, void deletes poison, poison bypasses armor (handled in damage),
 // shield resists everything moderately, same element resists itself, never immune.
 const AFFINITY = {
-  neutral: { neutral:1,    fire:1,    wood:1,    void:1,    shield:0.8, poison:1 },
-  fire:    { neutral:1,    fire:0.7,  wood:1.5,  void:1,    shield:0.8, poison:1.3 },
-  wood:    { neutral:1,    fire:0.75, wood:0.7,  void:1,    shield:1.4, poison:0.85 },
-  void:    { neutral:1.1,  fire:1,    wood:1,    void:0.7,  shield:1.2, poison:1.4 },
-  shield:  { neutral:0.6,  fire:0.6,  wood:0.6,  void:0.6,  shield:0.6, poison:0.6 },
-  poison:  { neutral:1,    fire:0.75, wood:1.15, void:0.75, shield:1.1, poison:0.7 },
+  neutral: { neutral:1,    fire:1,    wood:1,    void:1,    shield:0.8, poison:1,    holy:1,    dark:1 },
+  fire:    { neutral:1,    fire:0.7,  wood:1.5,  void:1,    shield:0.8, poison:1.3,  holy:1,    dark:1.1 },
+  wood:    { neutral:1,    fire:0.75, wood:0.7,  void:1,    shield:1.4, poison:0.85, holy:1,    dark:0.9 },
+  void:    { neutral:1.1,  fire:1,    wood:1,    void:0.7,  shield:1.2, poison:1.4,  holy:1.3,  dark:1.3 },
+  shield:  { neutral:0.6,  fire:0.6,  wood:0.6,  void:0.6,  shield:0.6, poison:0.6,  holy:0.6,  dark:0.6 },
+  poison:  { neutral:1,    fire:0.75, wood:1.15, void:0.75, shield:1.1, poison:0.7,  holy:0.8,  dark:1.1 },
+  holy:    { neutral:1,    fire:1,    wood:1,    void:1.3,  shield:0.9, poison:1.2,  holy:0.7,  dark:1.5 },
+  dark:    { neutral:1.05, fire:0.9,  wood:1.1,  void:0.75, shield:0.9, poison:1,    holy:1.5,  dark:0.7 },
 };
 
 const RARITIES = ['common','uncommon','rare','epic','legendary','mythic','anomalous','cursed','ultimate'];
@@ -69,6 +73,25 @@ const FAMILIES = {
   void:    { glyph: '∅', name: 'void' },
   aegis:   { glyph: '⬡', name: 'aegis (shield/block)' },
   venom:   { glyph: '☠', name: 'venom' },
+  lumen:   { glyph: '☀', name: 'lumen (holy)' },
+  umbral:  { glyph: '☾', name: 'umbral (dark)' },
+};
+
+// aoe is a tag with a mode (oz 2026-12-18): behavior:'aoe' + aoe:{mode,element}.
+// mode decides where the area lives; element decides what happens inside it.
+//   aura  = traveling ring carried by the orb while fired (searing area)
+//   pool  = zone left where the orb hits/expires (napalm)
+//   burst = instant area on hit/death (chain reaction, halo pulse)
+// per-orb/per-passive variants are data: give content an `aoe` field.
+const AOE_MODES = {
+  aura:  'traveling ring around the orb',
+  pool:  'zone left on hit/expire',
+  burst: 'instant area on hit/death',
+};
+const AOE_EFFECTS = { // element -> what the area does inside
+  fire:'burns/ignites', wood:'roots/slows', void:'deletes (ticks + armor strip)',
+  shield:'grants armor / ward pulse', poison:'venom ticks', holy:'cleanses affixes',
+  dark:'curse stacks', neutral:'plain damage', frost:'chills (backlog element)',
 };
 
 // orbs: loadout types, each on its own cooldown. behavior/effect/trigger tags.
@@ -124,6 +147,18 @@ const ORBS = [
     dmg:9, cooldown:1.7, speed:480, radius:6, hits:99, slowPct:0.3, slowTime:1.6,
     desc:'piercing thorn that roots a whole lane.',
     visual:'leaf spear, root lines along its path' },
+  { id:'halo', name:'halo', kind:'orb', rarity:'uncommon', family:'lumen',
+    provides:['cleanse'], aoe:{ mode:'burst', element:'holy', radius:78 },
+    tags:{ element:'holy', behavior:'aoe', effect:'cleanse', trigger:'on-hit' },
+    dmg:9, cooldown:1.9, speed:330, radius:13, hits:4,
+    desc:'slow, huge, holy. each hit pulses: bonus vs dark/void, strips enemy affixes in the pulse.',
+    visual:'sun orb with ray ticks, ✚ pulse ring on hit' },
+  { id:'umbra', name:'umbra', kind:'orb', rarity:'rare', family:'umbral',
+    provides:['curse'], aoe:{ mode:'aura', element:'dark', radius:0 },
+    tags:{ element:'dark', behavior:'ghost', effect:'curse', trigger:'on-hit' },
+    dmg:6, cooldown:1.5, speed:380, radius:9, hits:99,
+    desc:'ghost orb: passes through the horde, cursing what it touches. curse stacks amplify damage taken (+12% each, cap rises with level).',
+    visual:'crescent orb, ☾ stack counter over cursed enemies' },
 ];
 
 // passives: stat boosts, rule-benders, tradeoffs. every one has a visual delta.
@@ -218,6 +253,42 @@ const PASSIVES = [
       if(lvl===2)s.chainRadius*=1.4; else if(lvl===3){s.chainDmgMul*=1.6;s.chainBurnTime+=1.5;}
       else if(lvl===4)s.chainEcho=true; else if(lvl===5)s.chainClusterBurn=true;
       else if(lvl>5){s.chainDmgMul*=1.4;s.chainRadius*=1.2;} } },
+  { id:'searing area', name:'searing area', kind:'passive', rarity:'rare', family:'pyro',
+    provides:['burn'], aoe:{ mode:'aura', element:'fire' },
+    tags:{ element:'fire', behavior:'aoe', effect:'burn', trigger:'periodic' },
+    desc:'every orb gains fire type and a searing aura: enemies near an orb burn, not just ones it hits.',
+    visual:'dashed fire ring + triangle glyphs around every orb, radius readable',
+    levels:['all orbs become fire and sear enemies within 34px (6 dps aura, ignites)',
+      'aura radius 44px, aura damage +50%, ignite chance up',
+      'every 3s the aura pulses outward (×1.8 radius) for burst damage',
+      'aura radius 52px; burning enemies in the aura take +35% aura damage',
+      'pulse becomes a nova: every 2.4s, ×2.2 radius, ignites everything it touches'],
+    beyond:'aura radius +6px, aura damage +25%',
+    apply:(s,g,lvl)=>{ s.searing=true;
+      if(lvl===1){ s.auraRadius=34; s.auraDps=6; s.auraIgnite=0.30; }
+      else if(lvl===2){ s.auraRadius=44; s.auraDps*=1.5; s.auraIgnite=0.45; }
+      else if(lvl===3){ s.auraPulseInterval=3; s.auraPulseMul=1.8; s.auraPulseDmg=10; }
+      else if(lvl===4){ s.auraRadius=52; s.auraBurnBonus=0.35; }
+      else if(lvl===5){ s.auraPulseInterval=2.4; s.auraPulseMul=2.2; s.auraPulseDmg=18; s.auraPulseIgnite=true; s.auraDps*=1.4; }
+      else { s.auraRadius+=6; s.auraDps*=1.25; } } },
+  { id:'napalm', name:'napalm', kind:'passive', rarity:'rare', family:'pyro',
+    provides:['burn'], aoe:{ mode:'pool', element:'fire' },
+    tags:{ element:'fire', behavior:'aoe', effect:'burn', trigger:'on-expire' },
+    desc:'fire orbs leave a burning pool where they expire. the pool is the aoe; the orb just delivers it.',
+    visual:'hatched burning zone with triangle glyphs, shrinking as it burns out',
+    levels:['fire orbs leave a 46px burning pool for 2.5s where they expire (8 dps)',
+      'pools last 4s and burn 50% hotter',
+      'pools also drop where fire orbs hit their last enemy',
+      'pool radius 62px; enemies in pools ignite twice as fast',
+      'pools chain: a pool igniting an enemy can spark a fresh pool under it'],
+    beyond:'pool damage +35%, radius +6px',
+    apply:(s,g,lvl)=>{ s.napalm=true;
+      if(lvl===1){ s.poolRadius=46; s.poolTime=2.5; s.poolDps=8; }
+      else if(lvl===2){ s.poolTime=4; s.poolDps*=1.5; }
+      else if(lvl===3) s.poolOnHit=true;
+      else if(lvl===4){ s.poolRadius=62; s.poolIgniteMul=2; }
+      else if(lvl===5) s.poolChain=true;
+      else { s.poolDps*=1.35; s.poolRadius+=6; } } },
   { id:'deep roots', name:'deep roots', kind:'passive', rarity:'uncommon', family:'verdant',
     requires:{ effect:'root-slow', label:'root-slow source (e.g. seed orb)' },
     tags:{ element:'wood', effect:'root-slow', trigger:'on-hit' },
@@ -349,6 +420,42 @@ const PASSIVES = [
       else if(lvl===2){s.burnMul*=1.8;s.burnSpreadRadius*=1.6;s.burnSpreadRate*=1.8;}
       else if(lvl===3)s.burnSlow+=0.25; else if(lvl===4)s.wildfirePop=true;
       else if(lvl===5)s.burnInstantSpread=true; else s.burnMul*=1.6; } },
+  { id:'absolution', name:'absolution', kind:'passive', rarity:'epic', family:'lumen',
+    provides:['cleanse'],
+    tags:{ element:'holy', effect:'cleanse', trigger:'on-kill' },
+    desc:'kills repair the firewall, more when it is hurt. order, restored one kill at a time.',
+    visual:'✚ glyphs rise from kills to the firewall; ✚ marks along the line',
+    levels:['kills repair the firewall (more when hp is missing)',
+      '+30% damage vs dark and cursed enemies',
+      'repair overflow becomes armor',
+      'elite kills repair 12 hp; repair rate up',
+      'kills pulse cleanse: nearby enemies lose their affixes'],
+    beyond:'repair per kill +25%, repair rate up',
+    apply:(s,g,lvl)=>{ s.absolution=true;
+      if(lvl===1){ s.absolutionHeal=0.6; s.absolutionRate=10; }
+      else if(lvl===2) s.absolutionBonus=0.30;
+      else if(lvl===3) s.absolutionOverflow=true;
+      else if(lvl===4){ s.absolutionElite=12; s.absolutionRate=16; }
+      else if(lvl===5){ s.absolutionCleanse=true; s.absolutionHeal*=1.5; }
+      else { s.absolutionHeal*=1.25; s.absolutionRate+=4; } } },
+  { id:'blood tithe', name:'blood tithe', kind:'passive', rarity:'epic', family:'umbral',
+    provides:['curse'],
+    tags:{ element:'dark', effect:'curse', trigger:'on-hit' },
+    desc:'your curses are contagious: they curse the horde back, and the dark pays you in armor. scales with how cursed your build is.',
+    visual:'☾ glyphs orbit the launcher, one per curse you carry',
+    levels:['+10% damage per curse in your build; hits curse enemies; lifesteal into armor',
+      'curse stacks amplify 16% each (was 12%); curse cap +6',
+      'lifesteal doubles; cursed enemies you kill burst curse onto neighbors',
+      '+8% more damage per curse; hits always curse',
+      'the tithe collects: curse cap +12, cursed enemies take +25% from everything'],
+    beyond:'+6% damage per curse, curse cap +4',
+    apply:(s,g,lvl)=>{ s.tithe=true;
+      if(lvl===1){ s.tithePerCurse=0.10; s.titheLifesteal=0.05; s.titheCurseChance=0.35; }
+      else if(lvl===2){ s.curseAmp=0.16; s.curseCapBonus+=6; }
+      else if(lvl===3){ s.titheLifesteal*=2; s.titheBurst=true; }
+      else if(lvl===4){ s.tithePerCurse+=0.08; s.titheCurseChance=1; }
+      else if(lvl===5){ s.curseCapBonus+=12; s.cursedVuln=0.25; }
+      else { s.tithePerCurse+=0.06; s.curseCapBonus+=4; } } },
 ];
 
 // anomalous: game-breaking power, curses rolled per offer from a themed pool,
@@ -439,6 +546,12 @@ const SET_BONUSES = [
   { id:'kindling', name:'kindling (fire set)', element:'fire', threshold:5, evolved:9,
     desc:'burn damage ×2; evolved: burning enemies take +25% from everything',
     visual:'triangle flames lick along the firewall' },
+  { id:'dawn', name:'dawn (holy set)', element:'holy', threshold:5, evolved:9,
+    desc:'holy damage +40% vs dark/void; evolved: cleansing also strips curse stacks and armor',
+    visual:'sun glyphs along the firewall, rays at dawn line' },
+  { id:'eclipse', name:'eclipse (dark set)', element:'dark', threshold:5, evolved:9,
+    desc:'curse stacks amplify +6% more each; evolved: curse cap +12',
+    visual:'crescent glyphs eclipse the launcher ring' },
   { id:'masterofnone', name:'master of none (diversity set)', diversity:4, threshold:4, evolved:6,
     desc:'+20% damage and +3 luck for a rainbow build; evolved: +40% and +6',
     visual:'prism ring around the launcher, one segment per element' },
@@ -477,6 +590,8 @@ const ORB_TWISTS = {
   boomerang: ['+35% damage, faster return','throws 2 boomerangs','boomerangs grow and hit harder on return','3 boomerangs, wider arcs'],
   siphon:    ['vampire share up, cooldown -8%','+1 hit, bigger ring','throws 2 siphons per fire','drain also repairs firewall hp'],
   thornseed: ['root-slow stronger, +30% damage','thorn widens, faster','fires 2 parallel thorns','rooted enemies take +25% damage'],
+  halo:      ['pulse radius +30%, cooldown -8%','bigger sun, +1 hit','throws 2 halos per fire','pulse also cleanses curse stacks and armor'],
+  umbra:     ['curse cap +3, cooldown -8%','umbra widens, curses 2 stacks per pass','throws 2 umbras per fire','curse cap +6; cursed enemies slow as stacks grow'],
 };
 function orbLevelMods(def, lvl){
   const l = Math.max(1, lvl);

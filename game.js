@@ -44,6 +44,13 @@ function baseStats(){
     daemon:false, daemonCount:1, daemonInterval:1.2, daemonShards:1, daemonOrbitSpeed:0.7, daemonDmgMul:1,
     burnMul:1, burnSpread:false, burnSpreadRadius:60, burnSpreadRate:1.5, burnSlow:0,
     wildfirePop:false, burnInstantSpread:false,
+    searing:false, auraRadius:0, auraDps:0, auraIgnite:0, auraBurnBonus:0,
+    auraPulseInterval:0, auraPulseMul:1, auraPulseDmg:0, auraPulseIgnite:false,
+    napalm:false, poolRadius:0, poolTime:0, poolDps:0, poolOnHit:false, poolIgniteMul:1, poolChain:false,
+    curseAmp:0.12, curseCapBonus:0, cursedVuln:0,
+    absolution:false, absolutionHeal:0, absolutionRate:0, absolutionBonus:0,
+    absolutionOverflow:false, absolutionElite:0, absolutionCleanse:false,
+    tithe:false, tithePerCurse:0, titheLifesteal:0, titheCurseChance:0, titheBurst:false,
     critChance:0, execute:0, orbSpeedMul:1, orbRadiusMul:1, orbHitsBonus:0, cdRefundOnKill:0,
     impactMul:1, fwRegen:0, offerBonus:0, pityRate:1, zeroDayBonus:0, pityFeedsZeroDay:false,
     canopySurge:false, canopyBlockExplode:false, gcEliteArmor:0, gcOverflow:false, gcReroll:false,
@@ -64,6 +71,7 @@ function newRun(resume){
     treeProgress:0, ending:null, ended:false, paused:false, levelup:false,
     fireCount:0, echoTimer:4, daemonTimer:1.2, offlineTimer:30, offlineOrb:null, offlineUntil:0,
     setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, impacts:0, wardTimer:6, rootsTimer:1,
+    auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
     glyphs:[], ducks:[], ending:null, ended:false, paused:false, levelup:false });
@@ -113,6 +121,11 @@ function effStats(){
   if (S.rainbowLuck) e.luck += S.rainbowLuck * distinctEls;
   if (S.monoculture) e.dmgMul *= 1 + S.monoculture * Math.max(0,...Object.values(pts));
   if (G.setsActive.masterofnone) { e.dmgMul *= G.setsActive.masterofnone>=2?1.4:1.2; e.luck += G.setsActive.masterofnone>=2?6:3; }
+  if (S.tithe){
+    const curses = buildCurseCount();
+    e.dmgMul *= 1 + S.tithePerCurse * curses;
+    e.vampirePct += S.titheLifesteal * (1 + curses*0.5);
+  }
   e.luck += tuning.rarityLuck;
   return e;
 }
@@ -150,6 +163,30 @@ function buildProvides(){
 function requiresMet(def){
   if (!def.requires) return true;
   return buildProvides().has(def.requires.effect);
+}
+function buildCurseCount(){
+  let n = 0;
+  for (const pick of G.picks){
+    const def = findDef(pick.id);
+    if (def?.rarity==='cursed') n += pick.lvl;
+    n += (pick.curses||[]).length;
+  }
+  return n;
+}
+// curse stacks (dark): amplify damage taken. cap is a generous safety rail
+// against literal infinity, not a balance nerf (oz: broken is fun).
+function curseCapFor(ballLvl){
+  return 10 + 3*Math.max(0,(ballLvl||1)-1) + S.curseCapBonus
+    + (G.setsActive.eclipse>=2 ? 12 : 0);
+}
+function applyCurse(en, stacks, ballLvl){
+  en.curseStacks = Math.min(curseCapFor(ballLvl), (en.curseStacks||0) + stacks);
+}
+function cleanseEnemy(en, deep){
+  const had = en.affixes.length;
+  en.affixes = [];
+  if (deep){ en.curseStacks = 0; en.armor = 0; }
+  return had;
 }
 function deepestElement(){
   const pts = elementPoints();
@@ -282,7 +319,7 @@ function spawnEnemy(force){
     let total = types.reduce((a,e)=>a+e.weight,0), r = Math.random()*total;
     for (const e of types){ r-=e.weight; if(r<=0){ def=e; break; } def=e; }
   }
-  const affinities = ['neutral','neutral','fire','wood','void','poison','shield'];
+  const affinities = ['neutral','neutral','fire','wood','void','poison','shield','holy','dark'];
   const affinity = def.forceAffinity || (t<40 ? 'neutral' : choice(affinities));
   // horde catches up compositionally (oz balance goal): gentle early ramp,
   // quadratic late escalation so qualitative leveling can't outrun it forever
@@ -292,7 +329,7 @@ function spawnEnemy(force){
     def, affinity, x: rand(30, W-30), y: H + 30, r: def.radius,
     hp: def.hp*hpScale, maxHp: def.hp*hpScale, speed: def.speed*rand(0.85,1.15),
     dmg: def.dmg * (1 + Math.max(0,t-160)/115) * (1 + Math.max(0,t-300)/70), xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
-    slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:false, name:null, armor:0, flash:0,
+    slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:false, name:null, armor:0, flash:0, curseStacks:0,
   };
   const affixChance = clamp(0.04 + t/600, 0, 0.4);
   if (Math.random() < affixChance) addAffix(en);
@@ -357,6 +394,10 @@ function damageEnemy(en, amount, element, opts={}){
     addText(en.x, en.y-en.r-8, 'shielded', '#cfd8e6'); return;
   }
   let dmg = amount * (AFFINITY[element]?.[en.affinity] ?? 1);
+  if (en.curseStacks) dmg *= 1 + en.curseStacks * (S.curseAmp + (G.setsActive.eclipse?0.06:0));
+  if (en.curseStacks && S.cursedVuln) dmg *= 1 + S.cursedVuln;
+  if (S.absolutionBonus && (en.affinity==='dark' || en.curseStacks>0)) dmg *= 1 + S.absolutionBonus;
+  if (element==='holy' && G.setsActive.dawn && (en.affinity==='dark'||en.affinity==='void')) dmg *= 1.4;
   if (S.execute && en.hp < en.maxHp*0.2) dmg *= 1 + S.execute;
   if (S.rootedVuln && en.slow>0) dmg *= 1 + S.rootedVuln;
   if (S.prismSplash && opts.crit) dmg *= 1.3;
@@ -368,7 +409,7 @@ function damageEnemy(en, amount, element, opts={}){
     en.armor -= absorbed; dmg -= absorbed;
   }
   en.hp -= dmg; en.flash = 0.08;
-  if (settings.dmgnum && dmg>=1) addText(en.x+rand(-8,8), en.y-en.r, String(Math.round(dmg)),
+  if (settings.dmgnum && dmg>=1 && !opts.quiet) addText(en.x+rand(-8,8), en.y-en.r, String(Math.round(dmg)),
     opts.crit ? '#ffd24d' : '#d7e3f4', opts.crit);
   const vamp = (opts.vampirePct||0) + S.vampirePct;
   if (vamp>0 && dmg>0){
@@ -381,6 +422,22 @@ function damageEnemy(en, amount, element, opts={}){
 function killEnemy(en, element){
   if (en.dead) return; en.dead = true;
   G.kills++;
+  if (S.absolution){
+    const missing = 1 - G.fw/G.fwMax;
+    let heal = S.absolutionHeal * (0.25 + missing) + (en.elite ? S.absolutionElite : 0);
+    heal = Math.min(heal, G.absolutionBudget||0);
+    G.absolutionBudget = Math.max(0, (G.absolutionBudget||0) - heal);
+    G.fw = clamp(G.fw + heal, 0, G.fwMax);
+    if (S.absolutionOverflow && G.fw>=G.fwMax-0.01)
+      G.armor = clamp(G.armor + heal*0.5, 0, S.armorCap);
+    if (!settings.reduced && heal>0.2)
+      G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.3, max:0.3, element:'holy'});
+    if (S.absolutionCleanse)
+      for (const o of G.enemies) if(!o.dead && Math.hypot(o.x-en.x,o.y-en.y)<90) cleanseEnemy(o, true);
+  }
+  if (S.titheBurst && en.curseStacks>0)
+    for (const o of G.enemies) if(o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<80)
+      applyCurse(o, Math.ceil(en.curseStacks/2), 1);
   gainXp(en.xp);
   burst(en.x, en.y, en.affinity, en.elite?26:10);
   if (en.def.splits) for (let i=0;i<en.def.splits;i++){
@@ -831,6 +888,63 @@ function update(dt){
     for (const en of G.enemies) if(!en.dead && en.y < firewallY()+130)
       damageEnemy(en, S.stillRootsDps*e.dmgMul, 'wood'); } }
   if (S.fwRegen) G.fw = clamp(G.fw + S.fwRegen*dt, 0, G.fwMax);
+  if (S.absolution) G.absolutionBudget = Math.min(S.absolutionRate*1.5,
+    (G.absolutionBudget||0) + S.absolutionRate*dt); // generous rail vs unkillable
+  // aoe pool zones (napalm): left where fire orbs expire; element = effect
+  if (G.zones?.length){
+    G.zoneTimer = (G.zoneTimer==null?0.25:G.zoneTimer) - dt;
+    for (const z of G.zones) z.life -= dt;
+    if (G.zoneTimer<=0){
+      G.zoneTimer = 0.25;
+      for (const z of G.zones){
+        if (z.life<=0) continue;
+        for (const en of G.enemies){
+          if (en.dead || Math.hypot(en.x-z.x,en.y-z.y) > z.r+en.r) continue;
+          damageEnemy(en, z.dps*0.25*e.dmgMul, z.element, { quiet:true });
+          if (!en.dead && z.element==='fire' && Math.random() < 0.35*S.poolIgniteMul){
+            igniteEnemy(en, 1);
+            if (S.poolChain && Math.random()<0.12 && G.zones.length<24)
+              G.zones.push({x:en.x,y:en.y,r:z.r*0.8,life:S.poolTime,dps:z.dps,element:'fire',max:S.poolTime});
+          }
+        }
+      }
+    }
+    G.zones = G.zones.filter(z=>z.life>0);
+  }
+  // searing area aura: tick damage to anything near any orb (fire element,
+  // wheel applies in damageEnemy). one tick per enemy regardless of how many
+  // auras overlap it — more orbs = more coverage, not stacked dps.
+  if (S.searing){
+    G.auraTimer = (G.auraTimer==null?0.25:G.auraTimer) - dt;
+    G.auraPulseT = Math.max(0, (G.auraPulseT||0) - dt);
+    if (S.auraPulseInterval){
+      G.auraPulseTimer = (G.auraPulseTimer==null?S.auraPulseInterval:G.auraPulseTimer) - dt;
+      if (G.auraPulseTimer<=0){
+        G.auraPulseTimer = S.auraPulseInterval; G.auraPulseT = 0.6;
+        const pr = S.auraRadius * S.auraPulseMul;
+        for (const en of G.enemies){
+          if (en.dead) continue;
+          if (G.balls.some(b=>Math.hypot(b.x-en.x,b.y-en.y) < pr+en.r)){
+            damageEnemy(en, S.auraPulseDmg*e.dmgMul, 'fire');
+            if (S.auraPulseIgnite && !en.dead) igniteEnemy(en, 1.4);
+          }
+        }
+        if (!settings.reduced) for (const b of G.balls) burst(b.x, b.y, 'fire', 4);
+      }
+    }
+    if (G.auraTimer<=0){
+      G.auraTimer = 0.25;
+      const ar = auraRadiusNow();
+      for (const en of G.enemies){
+        if (en.dead) continue;
+        if (!G.balls.some(b=>Math.hypot(b.x-en.x,b.y-en.y) < ar+en.r)) continue;
+        let dmg = S.auraDps*0.25*e.dmgMul;
+        if (en.burn>0) dmg *= 1 + S.auraBurnBonus;
+        damageEnemy(en, dmg, 'fire', { quiet:true });
+        if (!en.dead && Math.random() < S.auraIgnite) igniteEnemy(en, 1);
+      }
+    }
+  }
   // ducks (secret line): wander and peck; tier 4 = giant duck demolition
   const duckLvl = S.ducks||0;
   while (G.ducks.length < Math.min(duckLvl,3))
@@ -852,6 +966,11 @@ function update(dt){
   // balls
   for (const b of G.balls){
     b.life -= dt;
+    if (b.life<=0 && S.napalm && (b.def.tags.element==='fire' || S.searing) && !b.poolDropped){
+      b.poolDropped = true;
+      if ((G.zones=G.zones||[]).length<24)
+        G.zones.push({x:b.x,y:b.y,r:S.poolRadius,life:S.poolTime,dps:S.poolDps,element:'fire',max:S.poolTime});
+    }
     // pachinko fall (oz playtest): strong gravity, balls tend to the bottom.
     // boomerang return is exempt so its homing still beats gravity.
     if (!b.returning) b.vy += tuning.gravity*dt;
@@ -889,8 +1008,10 @@ function update(dt){
         if (G.t-last < 0.22) continue;
         b.hitCd.set(en, G.t);
         const def = b.def;
-        damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage, def.tags.element,
+        // searing area: every orb gains fire type (collision element + ignite)
+        damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage, S.searing?'fire':def.tags.element,
           { crit:b.crit, vampirePct:(def.vampirePct||0)*b.mods.effectMul, deleteArmor:def.id==='nullshard'&&b.lvl>=5 });
+        if (S.searing && !en.dead && def.tags.effect!=='burn') igniteEnemy(en, 0.8);
         const statusMul = b.mods.effectMul * (S.monoStatusMul && def.tags.element===deepestElement() ? S.monoStatusMul : 1);
         if (def.tags.effect==='burn'){
           en.burn=def.burnTime*(1+0.15*(b.lvl-1));
@@ -920,6 +1041,28 @@ function update(dt){
           if (def.id==='aegis' && b.lvl>=5) G.fw = clamp(G.fw+0.6, 0, G.fwMax);
         }
         if (def.id==='siphon' && b.lvl>=5) G.fw = clamp(G.fw+0.4, 0, G.fwMax);
+        if (def.id==='halo'){ // aoe burst, holy: cleanse + bonus vs dark/void
+          const pr = (def.aoe?.radius||78) * (b.lvl>=2?1.3:1);
+          const deep = b.lvl>=5 || G.setsActive.dawn>=2;
+          for (const o of G.enemies){
+            if (o.dead || Math.hypot(o.x-en.x,o.y-en.y) > pr+o.r) continue;
+            if (cleanseEnemy(o, deep) && !settings.reduced)
+              addText(o.x, o.y-o.r-6, '✚ cleansed', elColor('holy'));
+            if (o!==en && (o.affinity==='dark'||o.affinity==='void'))
+              damageEnemy(o, b.dmg*0.7*e.dmgMul, 'holy');
+          }
+          burst(en.x, en.y, 'holy', 12);
+        }
+        if (def.id==='umbra' && !en.dead)
+          applyCurse(en, b.lvl>=3?2:1, b.lvl);
+        if (S.tithe && !en.dead && Math.random() < S.titheCurseChance)
+          applyCurse(en, 1, 1);
+        if (S.napalm && S.poolOnHit && b.hitsLeft<=1 && !b.poolDropped
+            && (def.tags.element==='fire' || S.searing)){
+          b.poolDropped = true;
+          if ((G.zones=G.zones||[]).length<24)
+            G.zones.push({x:b.x,y:b.y,r:S.poolRadius,life:S.poolTime,dps:S.poolDps,element:'fire',max:S.poolTime});
+        }
         if (def.id==='pebble' && b.lvl>=5 && Math.random()<0.10)
           damageEnemy(en, b.dmg*e.dmgMul, 'neutral', { crit:true });
         if (def.tags.behavior==='bounce'){
@@ -961,6 +1104,7 @@ function update(dt){
     if (regen) en.hp = Math.min(en.maxHp, en.hp + regen.regen*dt);
     en.slow = Math.max(0, en.slow-dt); if (en.slow===0) en.slowPct=0;
     const speedMul = (frozen?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
+      * ((G.orbsOwned.umbra>=5 && en.curseStacks) ? Math.max(0.45, 1-en.curseStacks*0.03) : 1)
       * S.hordeSpeedMul * tuning.enemySpeed;
     if (S.rootDrag && en.slow>0 && en.y < firewallY()+150) en.y += 14*dt;
     const targetY = firewallY() - en.r + 6;
@@ -1021,6 +1165,20 @@ function update(dt){
   updateHud();
 }
 
+// searing area (oz 2026-12-18): every orb carries a fire aura; proximity
+// hurts, not just collision. pulse expands the ring periodically (lv3+).
+function auraRadiusNow(){
+  if (!S.searing) return 0;
+  if (G.auraPulseT>0 && S.auraPulseMul>1){
+    const k = 1 - Math.abs(G.auraPulseT/0.6*2-1); // 0→1→0 over the pulse
+    return S.auraRadius * (1 + (S.auraPulseMul-1)*k);
+  }
+  return S.auraRadius;
+}
+function igniteEnemy(en, dpsMul){
+  en.burn = Math.max(en.burn, 2.2);
+  en.burnDps = Math.max(en.burnDps, 5*(dpsMul||1)*effStats().burnMul);
+}
 function daemonPos(i){
   const a = G.t*S.daemonOrbitSpeed + i*Math.PI; // second daemon: opposite phase
   return { x:W/2+Math.cos(a)*W*0.32, y:H*0.42+Math.sin(a)*70 };
@@ -1050,6 +1208,20 @@ function drawShape(shape,x,y,r,fill,stroke){
   }
   else if (shape==='droplet'){ ctx.moveTo(x,y-r); ctx.quadraticCurveTo(x+r,y+r*0.4,x,y+r);
     ctx.quadraticCurveTo(x-r,y+r*0.4,x,y-r); }
+  else if (shape==='sun'){
+    ctx.arc(x,y,r*0.62,0,7);
+    if (fill){ ctx.fillStyle=fill; ctx.fill(); }
+    ctx.strokeStyle=stroke||fill; ctx.lineWidth=2;
+    for(let i=0;i<8;i++){ const a=i*Math.PI/4;
+      ctx.beginPath(); ctx.moveTo(x+Math.cos(a)*r*0.75,y+Math.sin(a)*r*0.75);
+      ctx.lineTo(x+Math.cos(a)*r*1.15,y+Math.sin(a)*r*1.15); ctx.stroke(); }
+    return;
+  }
+  else if (shape==='crescent'){
+    ctx.arc(x,y,r,Math.PI*0.35,Math.PI*1.65);
+    ctx.quadraticCurveTo(x+r*0.55,y,x+Math.cos(Math.PI*0.35)*r,y+Math.sin(Math.PI*0.35)*r);
+    ctx.closePath();
+  }
   else if (shape==='dart'){ ctx.moveTo(x,y-r); ctx.lineTo(x+r*0.7,y+r); ctx.lineTo(x-r*0.7,y+r); ctx.closePath(); }
   else ctx.arc(x,y,r,0,7);
   if (fill){ ctx.fillStyle=fill; ctx.fill(); }
@@ -1154,6 +1326,8 @@ function render(){
   for (let x=18;x<W;x+=36) ctx.fillText('⬡', x, fy+22);
   if (S.thorns>0){ ctx.fillStyle = elColor('wood');
     for (let x=12;x<W;x+=24){ ctx.beginPath(); ctx.moveTo(x,fy); ctx.lineTo(x+6,fy-14); ctx.lineTo(x+12,fy); ctx.fill(); } }
+  if (S.absolution){ ctx.fillStyle = elColor('holy'); ctx.font='14px monospace'; ctx.textAlign='center';
+    for (let x=22;x<W;x+=44) ctx.fillText('✚', x, fy-6); }
   if (G.setsActive.kindling || S.burnMul>1){ ctx.fillStyle = elColor('fire');
     for (let x=10;x<W;x+=30) drawShape('triangle', x, fy-8, 7, elColor('fire')); }
   if (G.setsActive.masterofnone){
@@ -1173,6 +1347,17 @@ function render(){
     ctx.fillStyle = '#ffd24d'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
     ctx.fillText(gl.glyph, gl.x, gl.y+6);
   }
+  // aoe pool zones: hatched disc + element glyphs, shrinks as it burns out
+  for (const z of (G.zones||[])){
+    const zc = elColor(z.element), frac = clamp(z.life/(z.max||z.life),0,1);
+    ctx.globalAlpha = 0.10+0.14*frac; ctx.fillStyle = zc;
+    ctx.beginPath(); ctx.arc(z.x,z.y,z.r,0,7); ctx.fill(); ctx.globalAlpha=1;
+    ctx.strokeStyle = zc; ctx.lineWidth=2; ctx.setLineDash([6,5]);
+    ctx.beginPath(); ctx.arc(z.x,z.y,z.r*frac,0,7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = zc; ctx.font='13px monospace'; ctx.textAlign='center';
+    for (let i=0;i<5;i++){ const a=i*Math.PI*2/5 + (settings.reduced?0:G.t*0.8);
+      ctx.fillText(ELEMENTS[z.element].glyph, z.x+Math.cos(a)*z.r*0.65, z.y+Math.sin(a)*z.r*0.65+4); }
+  }
   // enemies: shape by base type, badge glyph by affinity, affix glyphs above
   for (const en of G.enemies){
     const col = elColor(en.affinity);
@@ -1181,6 +1366,8 @@ function render(){
     ctx.fillText(ELEMENTS[en.affinity].glyph, en.x, en.y+en.r*0.4);
     if (en.affixes.length){ ctx.fillStyle='#ffd24d'; ctx.font='12px monospace';
       ctx.fillText(en.affixes.map(a=>a.glyph).join(''), en.x, en.y-en.r-14); }
+    if (en.curseStacks){ ctx.fillStyle=elColor('dark'); ctx.font='bold 12px monospace'; ctx.textAlign='center';
+      ctx.fillText(`☾×${en.curseStacks}`, en.x, en.y-en.r-14-(en.affixes.length?13:0)); }
     if (en.burn>0) drawShape('triangle', en.x-en.r, en.y-en.r, 6, elColor('fire'));
     if (en.venom>0) drawShape('droplet', en.x+en.r, en.y-en.r, 6, elColor('poison'));
     if (en.slow>0){ ctx.strokeStyle=elColor('wood'); ctx.lineWidth=2;
@@ -1201,6 +1388,24 @@ function render(){
     ctx.font='24px monospace'; ctx.textAlign='center'; ctx.fillText('🦆', d.x, d.y);
   }
   if (G.giantDuckDone && G.t<999 && false) {}
+  // searing area aura: dashed ring at true radius + triangle glyphs on the
+  // circumference (pattern/glyph identity, not color alone). pulse thickens.
+  if (S.searing){
+    const ar = auraRadiusNow(), pulsing = G.auraPulseT>0;
+    const fc = elColor('fire');
+    for (const b of G.balls){
+      ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7);
+      ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.85:0.5;
+      ctx.lineWidth = pulsing?3.5:2; ctx.setLineDash([7,5]); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = pulsing?0.16:0.07; ctx.fillStyle = fc;
+      ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+      const n = 6, rot = settings.reduced ? 0 : G.t*1.6;
+      for (let i=0;i<n;i++){
+        const a = rot + i*Math.PI*2/n;
+        drawShape('triangle', b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar, pulsing?6:4.5, fc);
+      }
+    }
+  }
   // balls: shape+color by element, trail by behavior
   for (const b of G.balls){
     const el = b.def.tags.element, col = elColor(el);
@@ -1208,6 +1413,8 @@ function render(){
       ctx.beginPath(); b.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.stroke(); ctx.globalAlpha=1; }
     ctx.globalAlpha = b.ghost?0.55:1;
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
+    if (S.searing && el!=='fire') // fire type marker on converted orbs
+      drawShape('triangle', b.x, b.y-b.r-5, 4.5, elColor('fire'));
     if (b.crit){ ctx.fillStyle='#ffd24d'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
       ctx.fillText('★', b.x, b.y-b.r-4); }
     ctx.globalAlpha=1;
@@ -1235,6 +1442,7 @@ function render(){
   if (S.echo) glyphs.push('∅echo');
   if (S.daemon) glyphs.push('daemon');
   if (S.checksum) glyphs.push(`★${G.fireCount%S.checksumEvery}/${S.checksumEvery}`);
+  if (S.tithe) glyphs.push('☾'.repeat(Math.min(6,1+buildCurseCount())));
   ctx.fillStyle='#8494ab'; ctx.font='12px monospace';
   glyphs.forEach((g,i)=>ctx.fillText(g, lx, ly-48-i*15));
   if (S.stillness && G.stillTime>0.3){
@@ -1379,7 +1587,7 @@ function cardHtml(offer){
   const ownedLvl = d.kind==='orb' ? (G.orbsOwned[d.id]||0) : (G.picks.find(p=>p.id===d.id)?.lvl||0);
   const tags = [d.kind, d.rarity, d.family?FAMILIES[d.family].name:'generic',
     `${ELEMENTS[d.tags.element].glyph} ${d.tags.element}`,
-    d.tags.behavior, d.tags.effect, d.tags.trigger, d.tags.scaling, d.tags.defense].filter(Boolean).join(' · ');
+    d.tags.behavior, d.aoe?`aoe:${d.aoe.mode}`:null, d.tags.effect, d.tags.trigger, d.tags.scaling, d.tags.defense].filter(Boolean).join(' · ');
   let body = '';
   if (d.requires)
     body += `<div class="ctags">requires: ${d.requires.label} ✓ in build</div>`;
