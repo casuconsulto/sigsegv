@@ -13,11 +13,49 @@ const store = {
   del(k){ try{ localStorage.removeItem('sigsegv.'+k); }catch(e){} },
 };
 const settings = Object.assign({
-  palette:'protanomaly', strength:100, theme:'glitch',
+  palette:'protanomaly', strength:100, theme:'glitch', volume:0.5, muted:false,
   reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
   shake:true, dmgnum:true, particles:1, textsize:1,
 }, store.get('settings', {}));
-const codex = Object.assign({ endings:{}, sets:{}, cursed:{}, secret:0, best:null, runs:0, themes:{} }, store.get('codex', {}));
+const codex = Object.assign({ endings:{}, sets:{}, cursed:{}, secret:0, best:null, runs:0, themes:{},
+  universeCollapse:0, bestByEnding:{} }, store.get('codex', {}));
+// generative glitch audio (oz round 11): webaudio only, no files, starts after
+// user gesture, mute + volume in settings, reduced-motion quiets it.
+let AC = null, masterGain = null, lastSfx = {};
+function initAudio(){
+  if (AC || typeof AudioContext === 'undefined') return;
+  try {
+    AC = new AudioContext();
+    masterGain = AC.createGain();
+    masterGain.gain.value = settings.muted ? 0 : settings.volume * 0.5;
+    masterGain.connect(AC.destination);
+  } catch(e){ AC = null; }
+}
+const EL_FREQ = { neutral:220, fire:180, wood:262, void:110, shield:330, poison:196,
+  holy:523, dark:147, frost:659, earth:131, metal:440, lightning:880, air:392, chaos:311 };
+function sfx(kind, element){
+  if (!AC || settings.muted) return;
+  const now = AC.currentTime;
+  if (lastSfx[kind] && now - lastSfx[kind] < 0.05) return; // throttle glitch
+  lastSfx[kind] = now;
+  const vol = settings.reduced ? 0.4 : 1;
+  const tone = (freq, dur, type, gain, slideTo) => {
+    const o = AC.createOscillator(), gn = AC.createGain();
+    o.type = type || 'square'; o.frequency.setValueAtTime(freq, now);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30,slideTo), now+dur);
+    gn.gain.setValueAtTime(gain*vol, now);
+    gn.gain.exponentialRampToValueAtTime(0.0001, now+dur);
+    o.connect(gn); gn.connect(masterGain); o.start(now); o.stop(now+dur+0.02);
+  };
+  if (kind==='hit') tone((EL_FREQ[element]||220) * (0.9+Math.random()*0.2), 0.07, 'square', 0.05);
+  else if (kind==='kill') tone(520, 0.12, 'sawtooth', 0.06, 90);
+  else if (kind==='level'){ [440,554,659,880].forEach((f,i)=>setTimeout(()=>AC&&tone(f,0.16,'triangle',0.09), i*70)); }
+  else if (kind==='ultimate') tone(880, 1.6, 'sawtooth', 0.12, 55);
+  else if (kind==='boss') tone(98, 0.7, 'sawtooth', 0.14, 49);
+  else if (kind==='bossdown'){ [659,523,392,262].forEach((f,i)=>setTimeout(()=>AC&&tone(f,0.2,'triangle',0.1), i*90)); }
+  else if (kind==='zeroday') tone(1046, 0.25, 'triangle', 0.09, 1568);
+  else if (kind==='breach') tone(160, 0.15, 'square', 0.08, 80);
+}
 const tuning = Object.assign({}, TUNING_DEFAULTS, store.get('tuning', {}));
 
 function hexLerp(a,b,k){
@@ -88,7 +126,7 @@ function newRun(resume){
     launcherX:0.5, launcherVX:0, stillTime:0, shake:0,
     orbsOwned:{ pebble:1 }, orbTimers:{}, picks:[], // picks: {id, lvl, curses:[ids]}
     enemies:[], balls:[], particles:[], texts:[], glyphs:[], ducks:[],
-    spawnTimer:0, eliteTimer:42, bossSpawned:false, boss:null, phaseIdx:0,
+    spawnTimer:0, eliteTimer:42, bossSpawned:false, bossesSpawned:{}, boss:null, phaseIdx:0,
     zeroDay:{ next:38, active:0, x:0.5, meter:0 },
     secretAvailable: Math.random()<0.6,
     guaranteedRare:false, nullifyOffered:false, supernovaArmed:false,
@@ -382,6 +420,8 @@ function spawnEnemy(force){
     for (const e of types){ r-=e.weight; if(r<=0){ def=e; break; } def=e; }
   }
   const affinities = ['neutral','neutral','fire','wood','void','poison','shield','holy','dark','frost','earth','metal','lightning','air','chaos'];
+  const FAM_BY_AFFINITY = { fire:'pyro', wood:'verdant', void:'void', shield:'aegis', poison:'venom',
+    holy:'lumen', dark:'umbral', frost:'rime', lightning:'storm', air:'storm', earth:'terra', metal:'terra', neutral:'kinetic', chaos:null };
   const affinity = def.forceAffinity || (t<40 ? 'neutral' : choice(affinities));
   // horde catches up compositionally (oz balance goal): gentle early ramp,
   // quadratic late escalation so qualitative leveling can't outrun it forever
@@ -392,6 +432,7 @@ function spawnEnemy(force){
     hp: def.hp*hpScale, maxHp: def.hp*hpScale, speed: def.speed*rand(0.85,1.15),
     dmg: def.dmg * (1 + Math.max(0,t-160)/115) * (1 + Math.max(0,t-300)/70) * (1 + Math.max(0,t-480)/240), xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
     slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:false, name:null, armor:0, flash:0, curseStacks:0,
+    family:FAM_BY_AFFINITY[affinity], seed:Math.random()*10,
   };
   const affixChance = clamp(0.04 + t/600, 0, 0.4);
   if (Math.random() < affixChance) addAffix(en);
@@ -424,14 +465,22 @@ function addAffix(en, forceId){
   if (aff.speedMul) en.speed*=aff.speedMul;
   if (aff.armor) en.armor+=aff.armor;
 }
-function spawnBoss(){
-  const hp = BOSS.hp * tuning.enemyHp;
-  G.boss = { def:BOSS, affinity:'shield', x:W/2, y:H+60, r:BOSS.radius, hp, maxHp:hp,
-    speed:BOSS.speed, dmg:BOSS.dmg, xp:BOSS.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
-    slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:true, boss:true, name:BOSS.name, armor:0, flash:0,
-    vulnUntil:0, glyphTimer:0 };
-  G.enemies.push(G.boss);
-  banner(`phase boss: ${BOSS.name} — hit the glyph runes`);
+function spawnBoss(def){
+  def = def || BOSS;
+  const hpScale = (1 + G.t/300) * tuning.enemyHp;
+  const hp = def.hp * hpScale;
+  const boss = { def, affinity: def.id==='kernelpanic'?'void':def.id==='memleak'?'dark':'shield',
+    x:W/2, y:H+60, r:def.radius, hp, maxHp:hp,
+    speed:def.speed, dmg:def.dmg * (1+Math.max(0,G.t-480)/240), xp:def.xp,
+    affixes: def.id==='kernelpanic' ? AFFIXES.filter(a=>a.id==='piercer'||a.id==='suppressor') : [],
+    burn:0, burnDps:0, venom:0, venomDps:0,
+    slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:true, boss:true, mega:!!def.mega,
+    name:def.name, armor:0, flash:0, vulnUntil: def.id==='captcha'?0:G.t+99999, glyphTimer:0, spawnTimer:2 };
+  G.boss = boss;
+  G.enemies.push(boss);
+  banner(`${def.mega?'mega-boss':'phase boss'}: ${def.name} — ${def.mechanic}`);
+  sfx('boss');
+  return boss;
 }
 
 // ---------- combat ----------
@@ -467,6 +516,10 @@ function fireOrb(def, fromX, fromY, ghost, opts={}){
 }
 function damageEnemy(en, amount, element, opts={}){
   if (en.hp<=0) return;
+  if (en.affixes?.some(a=>a.phased) && Math.floor(G.t*0.7+(en.seed||0))%2===0 && !opts.bypassShield){
+    if (Math.random()<0.3) addText(en.x, en.y-en.r-6, '◐ phased', '#cfd8e6'); return; }
+  if (en.affixes?.some(a=>a.mirror) && amount>20 && Math.random()<0.25){
+    addText(en.x, en.y-en.r-6, '⧉ mirrored', '#ffd24d'); amount *= 0.25; }
   if (en.boss && G.t >= en.vulnUntil && !opts.bypassShield){
     addText(en.x, en.y-en.r-8, 'shielded', '#cfd8e6'); return;
   }
@@ -488,6 +541,7 @@ function damageEnemy(en, amount, element, opts={}){
     en.armor -= absorbed; dmg -= absorbed;
   }
   en.hp -= dmg; en.flash = 0.08;
+  if (dmg>=3) sfx('hit', element);
   if (settings.dmgnum && dmg>=1 && !opts.quiet) addText(en.x+rand(-8,8), en.y-en.r, String(Math.round(dmg)),
     opts.crit ? '#ffd24d' : '#d7e3f4', opts.crit);
   const vamp = (opts.vampirePct||0) + S.vampirePct;
@@ -530,6 +584,7 @@ function killEnemy(en, element){
     for (const o of G.enemies) if(o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<80)
       applyCurse(o, Math.ceil(en.curseStacks/2), 1);
   gainXp(en.xp);
+  sfx('kill');
   burst(en.x, en.y, en.affinity, en.elite?26:10);
   if (en.def.splits) for (let i=0;i<en.def.splits;i++){
     const child = spawnEnemy({def:ENEMIES[0]});
@@ -571,7 +626,13 @@ function killEnemy(en, element){
         }
   }
   if (en.elite && !en.boss){ G.guaranteedRare = true; G.rerolls++; banner('elite down: rare+ guaranteed, +1 reroll'); }
-  if (en.boss){ banner('captcha golem solved'); G.guaranteedRare = true; G.rerolls+=2; G.boss=null; }
+  if (en.boss){
+    banner(en.mega ? 'segfault prime killed — universe collapse recorded' : `${en.name} down`);
+    G.guaranteedRare = true; G.rerolls+=2;
+    if (en.mega){ codex.universeCollapse = (codex.universeCollapse||0)+1; store.set('codex',codex); }
+    if (G.boss===en) G.boss=null;
+    sfx('bossdown');
+  }
 }
 function gainXp(n){
   G.xp += n * S.xpMul * tuning.xpRate;
@@ -592,6 +653,7 @@ function gainXp(n){
     if (S.gcOverflow) gainArmor(Math.min(12, G.xp*0.6));
     G.xpNext = Math.round(6 + G.level*3.6 + G.level*G.level*0.12); // quadratic tail: lv40+ slows down
     G.pendingLevelups = (G.pendingLevelups||0)+1;
+    sfx('level');
   }
 }
 // anti-stall escalation (oz round 7): past 8:00 the horde fields answers to
@@ -643,6 +705,7 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
     for (const o of G.enemies) if (!o.dead && o.y < firewallY()+70)
       o.kbVy = Math.max(o.kbVy||0, 80);
   if (settings.shake && !settings.reduced) G.shake = Math.min(7, G.shake+3);
+  if (lost>=1) sfx('breach');
   if (G.fw<=0 && !G.ended){ G.fw=0; endRun(null); }
 }
 function burst(x,y,element,n){
@@ -698,6 +761,7 @@ function checkUltimates(dt){
 const ENDING_DURATION = 4.8; // multi-second staged sequence, tap to skip after 0.8s
 function startEnding(ult){
   if (G.ending || G.ended) return;
+  sfx('ultimate');
   G.ending = { ult, t:0, seed:Math.random()*1000 };
   $('screen-levelup').classList.add('hidden'); G.levelup=false;
   $('btn-supernova').classList.add('hidden');
@@ -705,6 +769,7 @@ function startEnding(ult){
 }
 function endRun(ult){
   if (G.ended) return; G.ended = true;
+  if (origRandom){ Math.random = origRandom; origRandom = null; }
   store.del('save');
   codex.runs++;
   let themeUnlockedNow = null;
@@ -722,6 +787,10 @@ function endRun(ult){
   }
   const score = Math.round(G.kills*10 + G.t*5 + G.level*50) * (ult?2:1);
   if (!codex.best || score>codex.best.score) codex.best = { score, time:Math.round(G.t), ending:ult?ult.id:'segfault' };
+  const endKey = ult?ult.id:'segfault';
+  const prevBest = codex.bestByEnding[endKey];
+  if (!prevBest || score>prevBest.score)
+    codex.bestByEnding[endKey] = { score, time:Math.round(G.t), level:G.level, kills:G.kills };
   store.set('codex', codex);
   $('end-title').textContent = ult ? `${ult.glyph} ${ult.name} — ${ult.ending}` : 'segmentation fault (core dumped)';
   const pts = elementPoints();
@@ -982,13 +1051,29 @@ function update(dt){
     return;
   }
   G.t += dt;
+  if (G.hintIdx != null && G.hintIdx < HINTS.length){
+    G.hintTimer -= dt;
+    if (G.hintTimer<=0){ banner(HINTS[G.hintIdx]); G.hintIdx++; G.hintTimer = 3.2;
+      if (G.hintIdx>=HINTS.length){ G.hintIdx=null; store.set('hintsSeen', true); } }
+  }
   const e = effStats();
   // phases
   while (G.phaseIdx < PHASES.length-1 && G.t >= PHASES[G.phaseIdx+1].at){
     G.phaseIdx++;
     if (PHASES[G.phaseIdx].banner) banner(PHASES[G.phaseIdx].banner);
   }
-  if (!G.bossSpawned && G.t >= BOSS.at){ G.bossSpawned = true; spawnBoss(); }
+  for (const bd of BOSSES)
+    if (!G.bossesSpawned[bd.id] && G.t >= bd.at){ G.bossesSpawned[bd.id]=true; spawnBoss(bd); }
+  // boss mechanics tick
+  if (G.boss && !G.boss.dead){
+    const b = G.boss;
+    if (b.def.id==='forkbomb'){ b.spawnTimer-=dt;
+      if (b.spawnTimer<=0){ b.spawnTimer=2.4;
+        const c=spawnEnemy({def:ENEMIES[0]}); c.x=b.x+rand(-50,50); c.y=b.y+rand(-20,30); } }
+    if (b.def.id==='memleak'){ b.hp=Math.min(b.maxHp, b.hp + b.maxHp*0.004*dt);
+      b.r = Math.min(72, b.r + dt*0.35); }
+    if (b.mega && Math.random()<dt*0.5){ const c=spawnEnemy({elite:true}); c.y=H+30; }
+  }
   // spawning: continuous pressure + pulses
   G.spawnTimer -= dt;
   // faster pressure (oz playtest): ~40% shorter interval, pulses earlier
@@ -1004,17 +1089,29 @@ function update(dt){
   if (G.eliteTimer<=0){ G.eliteTimer = rand(38,52); spawnEnemy({elite:true}); }
   // zero-day window
   const zd = G.zeroDay;
+  const zdScale = 1 + G.t/240 + G.level/40; // payouts stay meaningful late
   if (zd.active>0){
     zd.active -= dt;
     if (zd.active<=0){
-      const payout = choice(['repair','freeze','shower']);
-      if (payout==='repair'){ gainFw(18 + zd.meter*2); banner(`zero-day payout: firewall repaired (+${Math.round(18+zd.meter*2)})`); }
-      if (payout==='freeze'){ G.freezeUntil = G.t+4; banner('zero-day payout: horde frozen 4s'); }
-      if (payout==='shower'){ for(let i=0;i<14;i++) setTimeout(()=>{ if(G&&!G.ended) fireOrb(findDef(choice(Object.keys(G.orbsOwned))), rand(30,W-30), launcherY(), true); }, i*70);
-        banner('zero-day payout: orb shower'); }
-      zd.meter = 0; zd.next = G.t + rand(42,60);
+      const payout = choice(['repair','freeze','shower','armor']);
+      if (payout==='repair'){ const amt=(18 + zd.meter*2)*zdScale; gainFw(amt);
+        banner(`zero-day payout: firewall repaired (+${Math.round(amt)})`); }
+      if (payout==='armor'){ const amt=(24 + zd.meter*3)*zdScale; gainArmor(amt);
+        banner(`zero-day payout: armor (+${Math.round(amt)})`); }
+      if (payout==='freeze'){ const dur=4+Math.min(4,G.t/180); G.freezeUntil = G.t+dur;
+        banner(`zero-day payout: horde frozen ${dur.toFixed(0)}s`); }
+      if (payout==='shower'){ const n=Math.round(14*zdScale);
+        for(let i=0;i<n;i++) setTimeout(()=>{ if(G&&!G.ended) fireOrb(findDef(choice(Object.keys(G.orbsOwned))), rand(30,W-30), launcherY(), true); }, i*50);
+        banner(`zero-day payout: orb shower ×${n}`); }
+      sfx('zeroday');
+      zd.meter = 0; zd.next = G.t + rand(42,60) / (1+G.t/600);
     }
-  } else if (G.t >= zd.next){ zd.active = 8; zd.x = rand(0.2,0.8); zd.meter = 0; banner('zero-day window: feed the lit slot'); }
+  } else if (G.t >= zd.next){
+    zd.active = 8 + Math.min(4, G.t/240);
+    zd.x = rand(0.2,0.8);
+    zd.x2 = G.t>=480 ? rand(0.15,0.85) : null; // second slot past 8:00
+    zd.meter = 0; banner(zd.x2?'zero-day windows: feed the lit slots':'zero-day window: feed the lit slot');
+  }
   // explosive-affix shrapnel in flight to the firewall (visible source)
   if (G.shrapnel?.length){
     for (const sh of G.shrapnel){
@@ -1165,7 +1262,9 @@ function update(dt){
       if (d<26) b.life=0;
     }
     if (b.y > H-8){
-      if (zd.active>0 && Math.abs(b.x - zd.x*W) < 44){ zd.meter += 1 + S.zeroDayBonus; burst(b.x, H-30, 'neutral', 6); }
+      if (zd.active>0 && (Math.abs(b.x - zd.x*W) < 44 + Math.min(26,G.t/30)
+          || (zd.x2!=null && Math.abs(b.x - zd.x2*W) < 44 + Math.min(26,G.t/30)))){
+        zd.meter += 1 + S.zeroDayBonus; burst(b.x, H-30, 'neutral', 6); }
       if (b.def.tags.behavior!=='boomerang') b.life = 0;
     }
     if (b.def.magnet){ // lodestone: drag enemies toward the orb, visibly
@@ -1395,12 +1494,16 @@ function update(dt){
     }
     if (en.venom>0){ en.venom-=dt; en.hp -= en.venomDps*dt; // poison bypasses armor
       if (en.hp<=0){ killEnemy(en,'poison'); continue; } }
+    if (en.affixes.some(a=>a.warded)){ en.burn=0; en.venom=0; en.chill=0; en.curseStacks=0; }
     const regen = en.affixes.find(a=>a.regen);
     if (regen) en.hp = Math.min(en.maxHp, en.hp + regen.regen*dt);
     en.slow = Math.max(0, en.slow-dt); if (en.slow===0) en.slowPct=0;
     en.chill = Math.max(0, (en.chill||0)-dt);
     en.frozen = Math.max(0, (en.frozen||0)-dt);
-    const speedMul = (frozen||en.frozen>0?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
+    const bannerBoost = G.enemies.some(o=>o!==en && !o.dead && o.affixes.some(a=>a.bannerAura)
+      && Math.hypot(o.x-en.x,o.y-en.y)<110) ? 1.3 : 1;
+    if (en.def.zigzag && !frozen) en.x += Math.sin(G.t*3+(en.seed||0))*46*dt;
+    const speedMul = bannerBoost * (frozen||en.frozen>0?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
       * ((G.orbsOwned.umbra>=5 && en.curseStacks) ? Math.max(0.45, 1-en.curseStacks*0.03) : 1)
       * S.hordeSpeedMul * tuning.enemySpeed;
     if (S.rootDrag && en.slow>0 && en.y < firewallY()+150) en.y += 14*dt;
@@ -1444,6 +1547,9 @@ function update(dt){
             if (o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<76)
               damageEnemy(o, S.thorns*0.5*e.dmgMul, 'shield');
         }
+        const leech = en.affixes.find(a=>a.leechArmor);
+        if (leech && G.armor>0){ const stolen=Math.min(G.armor, leech.leechArmor);
+          G.armor-=stolen; addText(en.x, firewallY()-34, `♥ armor -${Math.round(stolen)}`, '#ff7ad9'); }
         const vamp = en.affixes.find(a=>a.vampHeal);
         if (vamp) en.hp = Math.min(en.maxHp, en.hp + en.dmg*vamp.vampHeal);
         const mass = clamp(en.r/16, 0.7, 2.6); // brutes/boss shove less, runners fly
@@ -1741,6 +1847,8 @@ function render(){
     drawShape(en.def.shape, en.x, en.y, en.r, en.flash>0?'#ffffff':'#1b2739', col);
     ctx.fillStyle = col; ctx.font = `bold ${Math.max(12,en.r)}px monospace`; ctx.textAlign='center';
     ctx.fillText(ELEMENTS[en.affinity].glyph, en.x, en.y+en.r*0.4);
+    if (en.family && FAMILIES[en.family]){ ctx.font='10px monospace'; ctx.fillStyle='#8494ab';
+      ctx.fillText(FAMILIES[en.family].glyph, en.x+en.r*0.8, en.y-en.r*0.6); }
     if (en.affixes.length){ ctx.fillStyle='#ffd24d'; ctx.font='12px monospace';
       ctx.fillText(en.affixes.map(a=>a.glyph).join(''), en.x, en.y-en.r-14); }
     if (en.curseStacks){ ctx.fillStyle=elColor('dark'); ctx.font='bold 12px monospace'; ctx.textAlign='center';
@@ -2114,6 +2222,35 @@ $('btn-skip').onclick = () => {
   G.levelup = false; hideScreens();
   if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
 };
+// daily seed run: same seed for everyone today (mulberry32 over date hash)
+function dailySeed(){
+  const d = new Date();
+  const s = `${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}`;
+  let h = 2166136261;
+  for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return { label:s, seed:h>>>0 };
+}
+let origRandom = null;
+function startDaily(){
+  const { label, seed } = dailySeed();
+  let a = seed;
+  origRandom = Math.random;
+  Math.random = () => { a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a>>>15, 1 | a);
+    t = t + Math.imul(t ^ t>>>7, 61 | t) ^ t;
+    return ((t ^ t>>>14)>>>0) / 4294967296; };
+  store.del('save');
+  startGame(null);
+  G.daily = label;
+  banner(`daily seed: ${label}`);
+}
+const HINTS = [
+  'drag anywhere — the launcher mirrors you. it fires itself.',
+  'orbs bounce off the horde. there are no pegs. the horde is the pegs.',
+  'level up: pick 1 of 3. tags are the build.',
+  'the firewall is your hp. armor eats hits first.',
+  'tap to skip hints',
+];
 function startGame(resume){
   newRun(resume);
   hideScreens(); $('hud').classList.remove('hidden');
@@ -2121,8 +2258,12 @@ function startGame(resume){
   $('btn-ultimate').classList.add('hidden');
   updateHud();
   banner(resume ? 'run resumed' : 'boot: hold the firewall');
+  if (!resume && !store.get('hintsSeen', false)){
+    G.hintIdx = 0; G.hintTimer = 3.2;
+  }
 }
-$('btn-start').onclick = () => { store.del('save'); startGame(null); };
+$('btn-start').onclick = () => { initAudio(); store.del('save'); startGame(null); };
+$('btn-daily').onclick = () => { initAudio(); startDaily(); };
 $('btn-resume').onclick = () => startGame(loadSave());
 $('btn-again').onclick = () => startGame(null);
 $('btn-end-home').onclick = () => { G=null; refreshStart(); show('screen-start'); };
@@ -2158,8 +2299,19 @@ function renderCodex(){
   }).join('');
   const cursed = Object.entries(codex.cursed).map(([id,v])=>
     `<li><b>${findDef(id).name}</b> lv${v.lvl} — ${v.note}</li>`).join('') || '<li class="locked">no cursed observations yet</li>';
+  const totalThings = ULTIMATES.length + SET_BONUSES.length + (THEMES.length-1) + 1 + 1;
+  const gotThings = ULTIMATES.filter(u=>codex.endings[u.id]).length
+    + SET_BONUSES.filter(s=>codex.sets[s.id]).length
+    + THEMES.filter(t=>t.unlock && themeUnlocked(t.id)).length
+    + (codex.secret?1:0) + (codex.universeCollapse?1:0);
+  const pct = Math.round(gotThings/totalThings*100);
+  const bestLines = Object.entries(codex.bestByEnding||{}).map(([k,v])=>
+    `<li>${k}: ${v.score} pts · ${fmtTime(v.time)} · lv${v.level} · ${v.kills} kills</li>`).join('');
   $('codex-body').innerHTML = `
+    <div><h3>codex ${pct}%</h3><div>${'▮'.repeat(Math.round(pct/5))}${'▯'.repeat(20-Math.round(pct/5))} ${gotThings}/${totalThings}</div></div>
     <div><h3>endings</h3><ul>${ult}</ul></div>
+    <div><h3>best per ending</h3><ul>${bestLines||'<li class="locked">no runs yet</li>'}</ul></div>
+    <div><h3>universe collapse</h3><ul><li class="${codex.universeCollapse?'':'locked'}">${codex.universeCollapse?`∅ recorded ×${codex.universeCollapse} — new game+ awaits`:'??? kill what ends runs'}</li></ul></div>
     <div><h3>set bonuses</h3><ul>${sets}</ul></div>
     <div><h3>cursed observations</h3><ul>${cursed}</ul></div>
     <div><h3>chaos</h3><ul><li>✳ chaos counts as every element at half points for set bonuses, and rolls its element per hit.</li></ul></div>
@@ -2205,6 +2357,10 @@ function applySettings(){
   $('set-dmgnum').checked = settings.dmgnum;
   $('set-particles').value = String(settings.particles);
   $('set-textsize').value = String(settings.textsize);
+  $('set-volume').value = Math.round(settings.volume*100);
+  $('set-volume-val').textContent = Math.round(settings.volume*100)+'%';
+  $('set-muted').checked = settings.muted;
+  if (masterGain) masterGain.gain.value = settings.muted ? 0 : settings.volume*0.5;
   $('palette-preview').innerHTML = Object.keys(ELEMENTS).map(el=>
     `<div style="background:${elColor(el)}" title="${el}">${ELEMENTS[el].glyph}</div>`).join('');
 }
@@ -2216,6 +2372,8 @@ $('set-shake').onchange = e=>{ settings.shake=e.target.checked; applySettings();
 $('set-dmgnum').onchange = e=>{ settings.dmgnum=e.target.checked; applySettings(); };
 $('set-particles').onchange = e=>{ settings.particles=+e.target.value; applySettings(); };
 $('set-textsize').onchange = e=>{ settings.textsize=+e.target.value; applySettings(); };
+$('set-volume').oninput = e=>{ settings.volume=+e.target.value/100; initAudio(); applySettings(); };
+$('set-muted').onchange = e=>{ settings.muted=e.target.checked; applySettings(); };
 
 // tuning panel: values reportable as numbers (spec §10)
 function renderTuning(){
@@ -2247,7 +2405,8 @@ $('btn-tuning-reset').onclick = () => { Object.assign(tuning, TUNING_DEFAULTS); 
 
 // ---------- input: relative drag, mouse, keys ----------
 let drag = null;
-canvas.addEventListener('pointerdown', e=>{
+canvas.addEventListener('pointerdown', e=>{ initAudio();
+  if (G && G.hintIdx != null && G.t>1){ G.hintIdx=null; store.set('hintsSeen', true); banner('hints off'); }
   if (G?.ending && G.ending.t>0.8){ endRun(G.ending.ult); return; } // skip after first beat
   drag={x:e.clientX, startX:G?G.launcherX:0.5}; canvas.setPointerCapture(e.pointerId);
 });
@@ -2304,4 +2463,4 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall,
   endingDuration:ENDING_DURATION, statsRaw:()=>S,
   update, render, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
-  settings:()=>settings, applySettings, endRun, store };
+  settings:()=>settings, applySettings, endRun, store, startDaily, dailySeed, renderCodex, sfx };

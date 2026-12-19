@@ -815,6 +815,10 @@ const ENEMIES = [
   { id:'brute',    name:'brute',    hp:70, speed:17, radius:24, dmg:10, xp:3, shape:'block', from:55, weight:4 },
   { id:'splitter', name:'fork()',   hp:22, speed:30, radius:16, dmg:4, xp:2, shape:'blob', from:80, weight:4, splits:2 },
   { id:'shielder', name:'shielder', hp:55, speed:20, radius:20, dmg:2, xp:3, shape:'hexagon', from:95, weight:3, forceAffinity:'shield' },
+  { id:'mite',     name:'mite',     hp:6,  speed:64, radius:9,  dmg:2, xp:1, shape:'blob',    from:130, weight:5 },
+  { id:'weaver',   name:'weaver',   hp:26, speed:40, radius:14, dmg:5, xp:2, shape:'dart',    from:170, weight:4, zigzag:true },
+  { id:'bulwark',  name:'bulwark',  hp:180,speed:12, radius:30, dmg:14,xp:6, shape:'block',   from:230, weight:2 },
+  { id:'leech',    name:'leech',    hp:34, speed:34, radius:15, dmg:3, xp:3, shape:'droplet', from:200, weight:3, forceAffinity:'poison' },
 ];
 
 const AFFIXES = [
@@ -830,6 +834,11 @@ const AFFIXES = [
   { id:'piercer', name:'armor-piercing', rarity:'rare', glyph:'⇓', from:480, pierce:0.65, antiStall:true },
   { id:'suppressor', name:'repair-suppressing', rarity:'epic', glyph:'⊘', from:480, suppress:6, antiStall:true },
   { id:'stripper', name:'armor-stripping', rarity:'epic', glyph:'⌫', from:480, strip:15, eliteOnly:true, antiStall:true },
+  { id:'phased', name:'phased', rarity:'rare', glyph:'◐', phased:true },
+  { id:'banner', name:'banner-bearer', rarity:'rare', glyph:'⚑', bannerAura:true },
+  { id:'warded', name:'warded', rarity:'epic', glyph:'⛨', warded:true },
+  { id:'leeching', name:'leeching', rarity:'rare', glyph:'♥', leechArmor:6 },
+  { id:'mirrored', name:'mirrored', rarity:'legendary', glyph:'⧉', mirror:0.25 },
 ];
 
 const ELITE_NAMES = ['rootkit','null pointer','fork bomb','pop-up imp','captcha golem','segfault','buffer overflow','zombie process','kernel panic','memory leak'];
@@ -838,6 +847,20 @@ const ELITE_NAMES = ['rootkit','null pointer','fork bomb','pop-up imp','captcha 
 // during vulnerability windows opened by hitting its orbiting glyph runes.
 const BOSS = { id:'captcha', name:'captcha golem', at:140, hp:900, speed:11, radius:44, dmg:16, xp:40,
   mechanic:'shielded: hit the orbiting glyph runes to open a vulnerability window' };
+// phase bosses at intervals, bespoke mechanics; mega-boss ~25min designed to
+// end the run, beatable by a smart build; killing it records universe-collapse
+// unlock in codex (new game+ pinball stays backlog).
+const BOSSES = [
+  BOSS,
+  { id:'forkbomb', name:'fork bomb', at:300, hp:2600, speed:10, radius:42, dmg:20, xp:70,
+    mechanic:'spawner: forks shamblers as it climbs; kill the children or drown' },
+  { id:'kernelpanic', name:'kernel panic', at:480, hp:5200, speed:10, radius:46, dmg:26, xp:110,
+    mechanic:'anti-stall incarnate: impacts pierce armor and suppress repair' },
+  { id:'memleak', name:'memory leak', at:660, hp:9000, speed:9, radius:48, dmg:30, xp:160,
+    mechanic:'regenerates and grows; burst it or it out-heals you' },
+  { id:'segfaultprime', name:'segfault prime', at:1500, hp:42000, speed:8, radius:56, dmg:60, xp:500, mega:true,
+    mechanic:'mega-boss: designed to end the run. kill it and the universe collapses.' },
+];
 
 const PHASES = [
   { at:0,   name:'boot',              banner:null },

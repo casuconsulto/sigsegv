@@ -361,3 +361,14 @@ backlog capture (not designed, not built): **pinball variant as new game+** — 
 - **family verbs**: every family has a verb, stated in pause build view — kinetic momentum (damage scales with ball speed at hit, 0.7×–1.3×), pyro ignite, verdant root, void delete, aegis fortify, venom drain, lumen cleanse, umbral curse, rime chill, storm arc, terra slam.
 - **rarity interaction**: loaded dice — skipping a pick sacrifices it: next offers guaranteed rare+, +3 pity, sacrifice stacks visible (⚄×N), stacks convert to damage/luck at higher levels. pity meter now always in HUD sub (`pity ◆◆◇`).
 - passives 29 → 40. verified: 3000 offer rolls 0 short / 0 dead; chaos half-points exact; depth build sim (all 11 new passives lv3) triggers firing, dmgMul 5.49 by death at 2:09 in glass preset, pause+render ok. sw cache `sigsegv-v12-depth`.
+
+### round 11 (oz, 2026-12-18 evening): bosses, enemy taxonomy, zero-day scaling, audio, meta, onboarding
+
+- **bosses**: phase bosses at intervals with bespoke mechanics — captcha golem 2:20 (glyph runes), fork bomb 5:00 (spawns shamblers), kernel panic 8:00 (pierce+suppress affixes, anti-stall incarnate), memory leak 11:00 (regenerates and grows), **segfault prime mega-boss 25:00** (designed to end the run; killing it records universe-collapse unlock in codex, new game+ pinball stays backlog). named elites/rootkits unchanged.
+- **enemy taxonomy**: new types mite/weaver (zigzag)/bulwark/leech; new affixes phased ◐ (periodic intangibility), banner-bearer ⚑ (speed aura), warded ⛨ (status immune), leeching ♥ (steals armor on impact), mirrored ⧉ (reflects big hits down). enemies carry a family mirroring player families by affinity, glyph shown beside affinity badge. anti-build answers stay compositional.
+- **zero-day scaling**: payouts scale with run time + level (repair/armor/freeze/shower ×(1+t/240+lv/40)), slot widens, window lengthens, second slot past 8:00, windows come slightly more often late.
+- **audio**: generative glitch audio via webaudio, no files — element-pitched hit blips, kill sweep, level arpeggio, ultimate dive, boss/boss-down/zero-day/breach cues, throttled. starts only after user gesture; volume + mute in settings; reduced-motion quiets it.
+- **meta**: codex completion % with pip bar (endings+sets+themes+secret+universe collapse), best score/time per ending, daily seed run (mulberry32 over date hash; same offers/spawns for everyone that day), universe-collapse codex section.
+- **onboarding**: first run only, diegetic banner hints sequence, tap skips, never again (localStorage).
+- verified headless: boss schedule spawns all five at 141/301/481/661/1501s, mega kill records universeCollapse=1, daily seed offer sequence identical across two fresh contexts, hints armed first run, codex+render ok, audio guards absent AudioContext. sw cache `sigsegv-v13-bosses`.
+- prod flip remains oz's call; preview only.
