@@ -380,3 +380,10 @@ backlog capture (not designed, not built): **pinball variant as new game+** — 
 - invisible-death audit (all rounds): only two direct firewall damage calls (enemy impact, explosive shrapnel) — both attributed — but attribution could vanish: floating damage text dropped past 40 texts in late chaos; strip ⌫ / leech ♥ armor loss and curse fwMax/armorCap shrinkage (c-fw, blood pact) were unlogged; crashdump named no cause. fixes: firewall texts force past cap; `damageLog` records every hp/armor loss with glyph+source+time; crashdump `ending: firewall breached by ∅ kernel panic ⇓⊘ impact` + `last hits:` recap (last 3).
 - phased ◐ now renders ghosted dashed ring + ◐ during intangible phase. splitter children spawn below firewall line. enemies parked exactly on the line (separation push) now impact instead of silently sticking.
 - verified headless: fresh run families hidden/cleared, pity line empty; pierce/poison/strip/leech/death all logged; forced text survives cap; crashdump names killer + recap; stuck-at-line enemy damages firewall with attribution. sw cache `sigsegv-v14-attribution2`.
+
+### round 13 (oz, 2026-12-18 22:41 CST): pity is an invisible stat
+
+- oz ruling: pity should be an invisible stat — nothing directly mentions it; things that affect it carry text that suggests what it does.
+- removed: HUD pity meter/pips (round-10/12), pause scaling note value. sacrifice stacks ⚄×N stay (the loaded-dice verb, not the stat).
+- reworded suggestive: loaded dice "the house notices sacrifice" / "the house owes you" / "rerolling also loads the dice a little" / pause "the house is watching"; entropy "fortune turns a little kinder", lv3 "fortune turns twice as fast after a dry spell", lv5 "dry spells also feed the zero-day meter".
+- mechanics unchanged: soft pity epic+ accumulation/reset, loaded dice +3 on skip / +1 reroll, entropy pityRate/pityFeedsZeroDay. internal variable names keep `pity`; grep of served js/html/css shows no user-visible "pity" string. sw cache `sigsegv-v15-dry-spell`.

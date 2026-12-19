@@ -2083,9 +2083,9 @@ function updateHud(){
     $('families').textContent = '';
   }
   const curseIcons = G.picks.flatMap(p=>(p.curses||[]).map(()=>'☠'));
-  const pityPips = '◆'.repeat(Math.min(6, Math.floor(G.pity||0))) + '◇'.repeat(Math.max(0, 3-Math.min(3,Math.floor(G.pity||0))));
+  // round 13 (oz): the dry-spell stat is invisible — no meter, no name in
+  // the UI. sacrifice stacks stay: they're the loaded dice verb, not the stat.
   $('curses').textContent = [curseIcons.length?`curses ${curseIcons.join('')}`:'',
-    (G.pity>0 || G.sacrificeStacks || S.loadedDice) ? `pity ${pityPips}` : '',
     G.sacrificeStacks?`⚄×${G.sacrificeStacks}`:''].filter(Boolean).join(' · ');
   $('setbonus').textContent = Object.entries(G.setsActive)
     .map(([id,tier])=>`${SET_BONUSES.find(s=>s.id===id).name.split(' (')[0]}${tier>=2?'★':''}`).join(' · ');
@@ -2103,7 +2103,7 @@ function scalingNote(id){
     case 'attunement': { const p=Object.values(elementPoints()).sort((a,b)=>b-a);
       return `now: statuses +${Math.round(S.attuneStatus*((p[0]||0)+(S.attuneSecond?(p[1]||0):0))*100)}% (deepest ${p[0]||0} pts)`; }
     case 'harvest': return `now: ${G.kills % (S.harvestEvery||25)}/${S.harvestEvery||25} kills to next nova`;
-    case 'loadeddice': return `now: sacrifice ×${G.sacrificeStacks||0}, pity ${Math.floor(G.pity||0)}`;
+    case 'loadeddice': return `now: sacrifice ×${G.sacrificeStacks||0} — the house is watching`;
     case 'meditation': return `now: still ${G.stillTime.toFixed(1)}s${G.stillTime*S.meditateRate>=2?' — meditating':''}`;
     case 'fortress': return `now: armor cap ${Math.round(S.armorCap)}, held ${Math.floor(G.armor)}`;
     case 'rainbow': return `now: ${Object.keys(elementPoints()).filter(k=>elementPoints()[k]>0).length} distinct elements`;

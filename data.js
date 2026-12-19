@@ -289,9 +289,9 @@ const PASSIVES = [
       else if(lvl===5)s.cdRefundOnKill+=0.15; else {s.cdMul*=0.94;s.orbSpeedMul*=1.05;} } },
   { id:'entropy', name:'entropy', kind:'passive', rarity:'uncommon', family:null,
     tags:{ element:'neutral', scaling:'luck', trigger:'periodic' },
-    desc:'+3 luck: rarer offers, better jackpots.', visual:'sparkle motes around the launcher',
-    levels:['+3 luck','+3 luck, zero-day slots fill twice as fast','pity builds twice as fast',
-      '+4 luck','+4 luck, pity also feeds zero-day meter'],
+    desc:'+3 luck: fortune turns a little kinder — rarer offers, better jackpots.', visual:'sparkle motes around the launcher',
+    levels:['+3 luck','+3 luck, zero-day slots fill twice as fast','fortune turns twice as fast after a dry spell',
+      '+4 luck','+4 luck; dry spells also feed the zero-day meter'],
     beyond:'+3 luck',
     apply:(s,g,lvl)=>{ if(lvl===1)s.luck+=3; else if(lvl===2){s.luck+=3;s.zeroDayBonus+=1;}
       else if(lvl===3)s.pityRate*=2; else if(lvl===4)s.luck+=4;
@@ -743,10 +743,10 @@ const PASSIVES = [
       else if(lvl===5)s.attuneSecond=true; else s.attuneStatus+=0.03; } },
   { id:'loadeddice', name:'loaded dice', kind:'passive', rarity:'epic', family:null,
     tags:{ element:'neutral', scaling:'luck', trigger:'on-skip' },
-    desc:'luck as a verb: sacrifice a pick (skip) to load the next offers rare+.',
-    visual:'⚄ dice glyphs by the pity meter; sacrifice stacks shown',
-    levels:['skipping a pick: next offers guaranteed rare+, +3 pity',
-      'rerolling also loads +1 pity','+3 luck; sacrifice stacks give +5% damage each',
+    desc:'the house notices sacrifice: skipping a pick loads the next offers rare+.',
+    visual:'⚄ dice glyphs by the launcher; sacrifice stacks shown',
+    levels:['skipping a pick: next offers guaranteed rare+ — the house owes you',
+      'rerolling also loads the dice a little','+3 luck; sacrifice stacks give +5% damage each',
       'skipping also repairs firewall +10%','sacrifice stacks never decay, +2 luck each'],
     beyond:'+2 luck',
     apply:(s,g,lvl)=>{ if(lvl===1)s.loadedDice=true;
