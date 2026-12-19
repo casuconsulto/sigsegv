@@ -133,7 +133,7 @@ function newRun(resume){
     treeProgress:0, ending:null, ended:false, paused:false, levelup:false,
     fireCount:0, echoTimer:4, daemonTimer:1.2, offlineTimer:30, offlineOrb:null, offlineUntil:0,
     setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, fwImpactGlyph:'✸', lastFwHit:null, shrapnel:[], impacts:0, wardTimer:6, rootsTimer:1,
-    ultOffer:{}, currentOffers:[], suppressUntil:0, suppressMag:0, sacrificeStacks:0, hexTimer:3,
+    ultOffer:{}, currentOffers:[], damageLog:[], suppressUntil:0, suppressMag:0, sacrificeStacks:0, hexTimer:3,
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
   };
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
@@ -162,7 +162,11 @@ function rebuildStats(){
     }
   }
   S.armorCap = Math.max(0, S.armorCap);
+  // cap/max shrinkage (curse c-fw, blood pact) must not silently eat hp/armor:
+  // record it in the damage log so the crashdump can name it.
+  if (G.armor > S.armorCap && G.t>0) logDamage('⬡', G.armor-S.armorCap, 'armor cap shrank (curse)');
   G.armor = clamp(G.armor, 0, S.armorCap);
+  if (G.fw > G.fwMax && G.t>0) logDamage('☠', G.fw-G.fwMax, 'firewall max shrank (curse)');
   G.fw = clamp(G.fw, 0, G.fwMax);
 }
 // secret cursed payoff + dynamic conversions, computed live, never on the card
@@ -588,7 +592,7 @@ function killEnemy(en, element){
   burst(en.x, en.y, en.affinity, en.elite?26:10);
   if (en.def.splits) for (let i=0;i<en.def.splits;i++){
     const child = spawnEnemy({def:ENEMIES[0]});
-    child.x = en.x+rand(-24,24); child.y = en.y+rand(-10,10);
+    child.x = en.x+rand(-24,24); child.y = Math.max(en.y+rand(-10,10), firewallY()+26);
     child.hp = child.maxHp = en.maxHp*0.35; child.r = 11;
   }
   if (en.affixes.some(a=>a.explode) && !S.canopyBlockExplode){
@@ -664,6 +668,12 @@ function antiStallRamp(){ return G ? clamp((G.t-480)/240, 0, 1.5) : 0; }
 function gainMul(){ return (G && G.t < (G.suppressUntil||0)) ? 1-(G.suppressMag||0) : 1; }
 function gainFw(n){ if (n>0) G.fw = clamp(G.fw + n*gainMul(), 0, G.fwMax); }
 function gainArmor(n){ if (n>0) G.armor = clamp(G.armor + n*gainMul(), 0, S.armorCap); }
+function logDamage(glyph, amount, source){
+  if (!G || !(amount>0.05)) return;
+  G.damageLog = G.damageLog || [];
+  G.damageLog.push({ t:G.t, glyph, amount, source:source||'unknown' });
+  if (G.damageLog.length>12) G.damageLog.splice(0, G.damageLog.length-12);
+}
 function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   const fwBefore = G.fw, armorBefore = G.armor;
   let dmg = amount * (S.impactMul||1) * (G.setsActive.terra ? 0.85 : 1);
@@ -687,8 +697,9 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   const glyph = sourceGlyph || (element && ELEMENTS[element] ? ELEMENTS[element].glyph : '✸');
   G.fwImpactGlyph = glyph;
   const lost = Math.max(0, (fwBefore-G.fw) + (armorBefore-G.armor));
-  G.lastFwHit = { t:G.t, amount:lost, glyph, element:element||null };
-  if (lost>=0.5) addText(G.fwImpactX||W/2, firewallY()-18, `-${Math.round(lost)} ${glyph}`, '#ff7a59', lost>=15);
+  G.lastFwHit = { t:G.t, amount:lost, glyph, element:element||null, source:opts.source||null };
+  logDamage(glyph, lost, opts.source || (element?`${element} impact`:'impact'));
+  if (lost>=0.5) addText(G.fwImpactX||W/2, firewallY()-18, `-${Math.round(lost)} ${glyph}`, '#ff7a59', lost>=15, true);
   if (S.backfireDmg && lost>=0.5 && !G.ended){
     const bx = G.fwImpactX||W/2;
     addText(bx, firewallY()+26, '✸ backfire', elColor('fire'));
@@ -715,8 +726,11 @@ function burst(x,y,element,n){
     G.particles.push({kind:'spark', x, y, vx:rand(-130,130), vy:rand(-130,130),
       life:rand(0.25,0.6), max:0.6, element});
 }
-function addText(x,y,str,color,big){
-  if (G.texts.length>40) return;
+function addText(x,y,str,color,big,force){
+  // force = firewall attribution: never dropped by the floating-text cap,
+  // late-game chaos was silently swallowing damage numbers (oz round 12).
+  if (G.texts.length>40 && !force) return;
+  if (force && G.texts.length>60) G.texts.splice(0, G.texts.length-60);
   G.texts.push({x,y,str,color,life:0.8,big:!!big});
 }
 function banner(msg){
@@ -796,13 +810,13 @@ function endRun(ult){
   const pts = elementPoints();
   $('crashdump').textContent =
 `exit code: ${ult?0:139}
-ending: ${ult?ult.name+' ('+ult.trigger+')':'firewall breached'}
+ending: ${ult?ult.name+' ('+ult.trigger+')':'firewall breached'+((G.damageLog||[]).length?` by ${G.damageLog[G.damageLog.length-1].glyph} ${G.damageLog[G.damageLog.length-1].source}`:'')}
 time: ${fmtTime(G.t)}   level: ${G.level}   kills: ${G.kills}
 score: ${score}
 orbs: ${Object.entries(G.orbsOwned).map(([id,l])=>`${findDef(id).name} lv${l}`).join(', ')}
 passives: ${G.picks.map(p=>`${findDef(p.id).name} lv${p.lvl}`).join(', ')||'none'}
 elements: ${Object.entries(pts).filter(([,v])=>v>0).map(([k,v])=>`${ELEMENTS[k].glyph}${v}`).join(' ')}
-sets: ${Object.keys(G.setsActive).join(', ')||'none'}${themeUnlockedNow?`\ntheme unlocked: ${themeUnlockedNow.name} ${themeUnlockedNow.glyph}`:''}`;
+sets: ${Object.keys(G.setsActive).join(', ')||'none'}${!ult && (G.damageLog||[]).length?`\nlast hits: ${G.damageLog.slice(-3).map(d=>`${d.glyph} -${Math.round(d.amount)} ${d.source} @${fmtTime(d.t)}`).join(' · ')}`:''}${themeUnlockedNow?`\ntheme unlocked: ${themeUnlockedNow.name} ${themeUnlockedNow.glyph}`:''}`;
   show('screen-end'); $('hud').classList.add('hidden');
 }
 
@@ -1121,7 +1135,7 @@ function update(dt){
       sh.y = sh.sy + (sh.ty-sh.sy)*k - Math.sin(k*Math.PI)*36;
       if (k>=1 && !sh.done){ sh.done = true;
         burst(sh.tx, firewallY(), 'fire', 14);
-        damageFirewall(sh.dmg, 'fire', sh.tx, '✸'); }
+        damageFirewall(sh.dmg, 'fire', sh.tx, '✸', { source:'explosive shrapnel' }); }
     }
     G.shrapnel = G.shrapnel.filter(sh=>!sh.done);
   }
@@ -1515,9 +1529,9 @@ function update(dt){
       en.kbVy = Math.max(0, en.kbVy - 650*dt);
     } else if (en.stun > 0){
       // brief stun/re-approach beat: pile reads as repeated impacts
-    } else if (en.y > targetY){
+    } else if (en.y >= targetY - 0.5){
       en.y -= en.speed*speedMul*dt;
-      if (en.y <= targetY && !frozen){
+      if (en.y <= targetY + 0.5 && !frozen && en.frozen<=0){
         // impact: collide with the barricade, deal damage (armor first in
         // damageFirewall), get knocked back with weight by size
         en.y = targetY; G.impacts++;
@@ -1527,18 +1541,20 @@ function update(dt){
         if (strip && G.armor>0){ // ⌫ strip armor first, attributed, then damage
           const stripped = Math.min(G.armor, strip.strip + antiStallRamp()*25);
           G.armor -= stripped;
-          addText(en.x, firewallY()-34, `⌫ armor -${Math.round(stripped)}`, '#ffd24d', true);
+          logDamage('⌫', stripped, `${en.name||en.def.name} stripped armor`);
+          addText(en.x, firewallY()-34, `⌫ armor -${Math.round(stripped)}`, '#ffd24d', true, true);
           burst(en.x, firewallY(), 'shield', 16);
         }
         if (suppress){ // ⊘ repair suppression: mag ramps 45% → 85%
           G.suppressMag = Math.max(G.t<(G.suppressUntil||0)?G.suppressMag||0:0,
             clamp(0.45 + antiStallRamp()*0.4, 0, 0.85));
           G.suppressUntil = G.t + suppress.suppress;
-          addText(en.x, firewallY()-34, `⊘ repair -${Math.round(G.suppressMag*100)}%`, '#c792ff', true);
+          addText(en.x, firewallY()-34, `⊘ repair -${Math.round(G.suppressMag*100)}%`, '#c792ff', true, true);
         }
         damageFirewall(en.dmg, en.affinity, en.x,
           pierce ? '⇓' : suppress ? '⊘' : strip ? '⌫' : (ELEMENTS[en.affinity]?.glyph || '✸'),
-          pierce ? { pierce: pierce.pierce } : {});
+          { ...(pierce ? { pierce: pierce.pierce } : {}),
+            source:`${en.name||en.def.name}${en.affixes.length?' '+en.affixes.map(a=>a.glyph).join(''):''} impact` });
         burst(en.x, firewallY(), 'shield', en.boss?26:10);
         if (S.thorns>0){
           damageEnemy(en, S.thorns*e.dmgMul, 'shield');
@@ -1549,7 +1565,8 @@ function update(dt){
         }
         const leech = en.affixes.find(a=>a.leechArmor);
         if (leech && G.armor>0){ const stolen=Math.min(G.armor, leech.leechArmor);
-          G.armor-=stolen; addText(en.x, firewallY()-34, `♥ armor -${Math.round(stolen)}`, '#ff7ad9'); }
+          G.armor-=stolen; logDamage('♥', stolen, `${en.name||en.def.name} leeched armor`);
+          addText(en.x, firewallY()-34, `♥ armor -${Math.round(stolen)}`, '#ff7ad9', false, true); }
         const vamp = en.affixes.find(a=>a.vampHeal);
         if (vamp) en.hp = Math.min(en.maxHp, en.hp + en.dmg*vamp.vampHeal);
         const mass = clamp(en.r/16, 0.7, 2.6); // brutes/boss shove less, runners fly
@@ -1864,6 +1881,12 @@ function render(){
       ctx.lineTo(en.x+en.r,en.y+en.r); ctx.stroke(); }
     if (en.armor>0){ ctx.strokeStyle='#cfd8e6'; ctx.setLineDash([4,4]);
       ctx.beginPath(); ctx.arc(en.x,en.y,en.r+4,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    if (en.affixes.some(a=>a.phased)){ // phased-out phase reads as ghosted + ◐
+      const phasedOut = Math.floor(G.t*0.7+(en.seed||0))%2===0;
+      ctx.strokeStyle='#cfd8e6'; ctx.lineWidth=2; ctx.setLineDash(phasedOut?[2,4]:[8,4]);
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+6,0,7); ctx.stroke(); ctx.setLineDash([]);
+      if (phasedOut){ ctx.fillStyle='#cfd8e6'; ctx.font='bold 13px monospace';
+        ctx.fillText('◐', en.x, en.y-en.r-16); } }
     if (en.affixes.some(a=>a.antiStall)){ // dashed double ring: horde-adapted, readable in grayscale
       ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2; ctx.setLineDash([3,5]);
       ctx.beginPath(); ctx.arc(en.x,en.y,en.r+8,0,7); ctx.stroke(); ctx.setLineDash([]); }
@@ -2054,11 +2077,16 @@ function updateHud(){
   if (fams.size>=2){
     $('families').classList.remove('hidden');
     $('families').textContent = `families ${[...fams].map(f=>FAMILIES[f].glyph).join(' ')} ${fams.size}/${familyCap()}`;
+  } else { // round 12: was only ever un-hidden, stale families from the
+    // previous run showed at 0:05 of a fresh pebble-only run (oz screenshot)
+    $('families').classList.add('hidden');
+    $('families').textContent = '';
   }
   const curseIcons = G.picks.flatMap(p=>(p.curses||[]).map(()=>'☠'));
   const pityPips = '◆'.repeat(Math.min(6, Math.floor(G.pity||0))) + '◇'.repeat(Math.max(0, 3-Math.min(3,Math.floor(G.pity||0))));
   $('curses').textContent = [curseIcons.length?`curses ${curseIcons.join('')}`:'',
-    `pity ${pityPips}`, G.sacrificeStacks?`⚄×${G.sacrificeStacks}`:''].filter(Boolean).join(' · ');
+    (G.pity>0 || G.sacrificeStacks || S.loadedDice) ? `pity ${pityPips}` : '',
+    G.sacrificeStacks?`⚄×${G.sacrificeStacks}`:''].filter(Boolean).join(' · ');
   $('setbonus').textContent = Object.entries(G.setsActive)
     .map(([id,tier])=>`${SET_BONUSES.find(s=>s.id===id).name.split(' (')[0]}${tier>=2?'★':''}`).join(' · ');
 }
@@ -2460,7 +2488,7 @@ requestAnimationFrame(frame);
 window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(),
   points:()=>elementPoints(), renderPauseBuild, pauseGame, offers:()=>rollOffers(3), apply:applyOffer,
   ultimates:ULTIMATES, data:{ORBS,PASSIVES,ANOMALOUS,CURSED,SECRET,ENEMIES},
-  requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall,
+  requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall, logDamage, updateHud,
   endingDuration:ENDING_DURATION, statsRaw:()=>S,
   update, render, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
   settings:()=>settings, applySettings, endRun, store, startDaily, dailySeed, renderCodex, sfx };

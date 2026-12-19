@@ -372,3 +372,11 @@ backlog capture (not designed, not built): **pinball variant as new game+** — 
 - **onboarding**: first run only, diegetic banner hints sequence, tap skips, never again (localStorage).
 - verified headless: boss schedule spawns all five at 141/301/481/661/1501s, mega kill records universeCollapse=1, daily seed offer sequence identical across two fresh contexts, hints armed first run, codex+render ok, audio guards absent AudioContext. sw cache `sigsegv-v13-bosses`.
 - prod flip remains oz's call; preview only.
+
+### round 12 (oz, 2026-12-18 22:37 CST): stale HUD + invisible-death audit
+
+- oz screenshot 0:05 lv1: HUD showed previous run's `families ▽ ⚡ ☾ 4/4` + pity. root cause: families line was only ever un-hidden (≥2 families), never cleared on new run — DOM stale text, not state carryover (fresh run verified pebble-only, picks 0, pity 0). fixed: hide+clear below 2 families; pity meter only when pity>0 / sacrifice / loaded dice (reverses round-10 always-on).
+- firewall bar at full hp was orange hatch = read as stuck damage flash. now calm teal hatch at rest, red hatch only while hit.
+- invisible-death audit (all rounds): only two direct firewall damage calls (enemy impact, explosive shrapnel) — both attributed — but attribution could vanish: floating damage text dropped past 40 texts in late chaos; strip ⌫ / leech ♥ armor loss and curse fwMax/armorCap shrinkage (c-fw, blood pact) were unlogged; crashdump named no cause. fixes: firewall texts force past cap; `damageLog` records every hp/armor loss with glyph+source+time; crashdump `ending: firewall breached by ∅ kernel panic ⇓⊘ impact` + `last hits:` recap (last 3).
+- phased ◐ now renders ghosted dashed ring + ◐ during intangible phase. splitter children spawn below firewall line. enemies parked exactly on the line (separation push) now impact instead of silently sticking.
+- verified headless: fresh run families hidden/cleared, pity line empty; pierce/poison/strip/leech/death all logged; forced text survives cap; crashdump names killer + recap; stuck-at-line enemy damages firewall with attribution. sw cache `sigsegv-v14-attribution2`.
