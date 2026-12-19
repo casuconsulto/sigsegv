@@ -149,13 +149,19 @@ function newRun(resume){
     setsActive:{}, saveTimer:0, freezeUntil:0, fwFlash:0, fwImpactX:0, fwImpactGlyph:'✸', lastFwHit:null, shrapnel:[], impacts:0, wardTimer:6, rootsTimer:1,
     ultOffer:{}, currentOffers:[], damageLog:[], suppressUntil:0, suppressMag:0, sacrificeStacks:0, hexTimer:3,
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
+    pegEvent:null, pegNext:80, pegCount:0, attrCd:{},
+    combo:0, comboTimer:0, comboBest:0, comboHalveAt:-9,
+    powerups:[], activePower:{}, powerNext:40, hordeBuffUntil:0,
   };
   G.seed = pendingSeed!=null ? pendingSeed>>>0 : (Math.random()*4294967296)>>>0;
   pendingSeed = null;
   G.rngState = G.seed|0;
   G.secretAvailable = rng()<0.6;
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
-    glyphs:[], ducks:[], shrapnel:[], burstsFx:[], ending:null, ended:false, paused:false, levelup:false });
+    glyphs:[], ducks:[], shrapnel:[], burstsFx:[], ending:null, ended:false, paused:false, levelup:false,
+    pegEvent:null, powerups:[] });
+  if (G.pegNext==null) G.pegNext = G.t + 55; // old saves: first lattice soon, not instantly
+  G.attrCd = G.attrCd || {};
   replayReset(resume); sessionLogReset();
   rebuildStats();
   return G;
@@ -210,6 +216,9 @@ function replaySnapshot(){
       e.def.shape, e.affinity, (e.affixes||[]).map(a=>a.glyph).join(''), e.elite?1:0]),
     balls:G.balls.slice(0,240).map(b=>[r3(b.x/W), r3(b.y/H), r3(b.r/W), b.def.tags.element]),
     zones:(G.zones||[]).slice(0,32).map(z=>[r3(z.x/W), r3(z.y/H), r3(z.r/W), z.element]),
+    pegs:(G.pegEvent?.pegs||[]).filter(pg=>!pg.dead).slice(0,64).map(pg=>[r3(pg.x/W),r3(pg.y/H),pg.solid?1:0,pg.charge||0]),
+    combo:G.combo||0,
+    powerups:(G.powerups||[]).slice(0,8).map(pu=>[r3(pu.x/W),r3(pu.y/H),pu.type,pu.rarity,r3(pu.shieldHp/Math.max(1,pu.maxShield))]),
   });
   const cutoff = G.t - REPLAY_WINDOW - 0.5;
   while (RP.frames.length>2 && RP.frames[0].t < cutoff) RP.frames.shift();
@@ -319,6 +328,22 @@ function drawReplay(){
     ctx.strokeStyle = elColor(z[3]); ctx.lineWidth=2; ctx.setLineDash([6,5]);
     ctx.beginPath(); ctx.arc(z[0]*W, z[1]*H, z[2]*W, 0, 7); ctx.stroke(); ctx.setLineDash([]);
   }
+  for (const pg of (fr.pegs||[])){ // peg lattice in ghost replay: ◉ solid / ○ breakable, charge pips
+    ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(pg[0]*W, pg[1]*H, 7, 0, 7); ctx.stroke();
+    ctx.fillStyle='#d7e3f4'; ctx.font='bold 11px monospace'; ctx.textAlign='center';
+    ctx.fillText(pg[2]?'◉':'○', pg[0]*W, pg[1]*H+4);
+    if (pg[3]) ctx.fillText('⚡'.repeat(Math.min(3,pg[3])), pg[0]*W, pg[1]*H-10);
+  }
+  for (const pu of (fr.powerups||[])){
+    const def=POWERUPS.find(x=>x.id===pu[2]);
+    ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2.5; ctx.setLineDash([6,4]);
+    ctx.beginPath(); ctx.arc(pu[0]*W,pu[1]*H,18,0,7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='#ffd24d'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
+    ctx.fillText(def?def.glyph:'✦', pu[0]*W, pu[1]*H+5);
+  }
+  if (fr.combo>=2){ ctx.fillStyle='#ffd24d'; ctx.font='bold 18px monospace'; ctx.textAlign='right';
+    ctx.fillText(`×${fr.combo} combo`, W-12, ly-40); }
   ctx.fillStyle = elColor('shield'); ctx.fillRect(0, fy, W, 5);
   ctx.font='13px monospace'; ctx.textAlign='center';
   for (let x=18;x<W;x+=36) ctx.fillText('⬡', x, fy+22);
@@ -357,7 +382,7 @@ function drawReplay(){
 // summaries. Bounded (cap + truncation counter), negligible perf (pushes
 // only). Export .json / .log / clipboard from pause + crashdump; the debug
 // bundle button packages this + the replay JSON together.
-const BUILD = 'sigsegv round 17 (backlog: ultimates/visuals/seeded replay)';
+const BUILD = 'sigsegv round 18 (peg lattice + visuals + combo/power-ups)';
 let SL = null;
 function sessionLogReset(){
   SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
@@ -507,6 +532,14 @@ function effStats(){
   }
   if (S.diceDmg) e.dmgMul *= 1 + S.diceDmg * (G.sacrificeStacks||0);
   if (S.diceLuckPer) e.luck += S.diceLuckPer * (G.sacrificeStacks||0);
+  // combo thresholds + transient power-ups (round 18)
+  if ((G.combo||0)>=25) e.critChance += 0.10;
+  if ((G.combo||0)>=50) e.cdMul *= 0.85;
+  if (powerActive('dmg')) e.dmgMul *= 1.30;
+  if (powerActive('dmg2')) e.dmgMul *= 2;
+  if (powerActive('cd')) e.cdMul *= 0.75;
+  if (powerActive('nocd')) e.cdMul *= 0.15;
+  if (powerActive('crit')) e.critChance += 0.20;
   e.luck += tuning.rarityLuck;
   return e;
 }
@@ -570,7 +603,9 @@ function applyCurse(en, stacks, ballLvl){
   if (S.hexPulse && !en.dead && G){
     const total = S.hexScale ? G.enemies.reduce((a,o)=>a+(o.curseStacks||0),0) : 0;
     const dmg = S.hexPulse * (1 + total*0.03) * effStats().dmgMul;
-    G.particles.push({kind:'arc', x:en.x, y:en.y-20, tx:en.x, ty:en.y, life:0.15, max:0.15, element:'dark'});
+    G.particles.push({kind:'arc', x:en.x, y:en.y-20, tx:en.x, ty:en.y, life:0.3, max:0.3, element:'dark'});
+    burstFx(en.x, en.y, 'dark', 76); // hex resonance pulse at true radius
+    attrText('hexres', en.x, en.y-en.r-16, '☾ hex resonance', elColor('dark'));
     for (const o of G.enemies)
       if (!o.dead && Math.hypot(o.x-en.x,o.y-en.y)<76) damageEnemy(o, dmg, 'dark', { quiet:o!==en });
     if (S.hexSpread){
@@ -786,7 +821,7 @@ function spawnBoss(def){
     burn:0, burnDps:0, venom:0, venomDps:0,
     slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:true, boss:true, mega:!!def.mega,
     name:def.name, armor:0, flash:0, vulnUntil: def.id==='captcha'?0:G.t+99999, glyphTimer:0, spawnTimer:2 };
-  G.boss = boss;
+  G.boss = boss; G.bossSpawnedAt = G.t;
   G.enemies.push(boss);
   replayEvent('boss', { id:def.id, name:def.name });
   slog('boss-spawn', { id:def.id, name:def.name, hp:Math.round(boss.hp), mega:!!def.mega });
@@ -840,11 +875,14 @@ function damageEnemy(en, amount, element, opts={}){
   if (en.curseStacks && S.cursedVuln) dmg *= 1 + S.cursedVuln;
   if (S.absolutionBonus && (en.affinity==='dark' || en.curseStacks>0)) dmg *= 1 + S.absolutionBonus;
   if (element==='holy' && G.setsActive.dawn && (en.affinity==='dark'||en.affinity==='void')) dmg *= 1.4;
-  if (S.execute && en.hp < en.maxHp*0.2) dmg *= 1 + S.execute;
+  if (S.execute && en.hp < en.maxHp*0.2){ dmg *= 1 + S.execute;
+    attrText('execute', en.x, en.y-en.r-14, '☠ execute', '#ffd24d'); }
   if (S.rootedVuln && en.slow>0) dmg *= 1 + S.rootedVuln;
   if (S.chillVuln && en.chill>0) dmg *= 1 + S.chillVuln;
   if (S.shatter && en.frozen>0) dmg *= 1.8;
-  if (S.prismSplash && opts.crit) dmg *= 1.3;
+  if (S.prismSplash && opts.crit){ dmg *= 1.3;
+    burstFx(en.x, en.y, 'chaos', 52);
+    attrText('prism', en.x, en.y-en.r-14, '✳ prism splash', elColor('chaos')); }
   if (en.affinity==='shield' && element!=='poison' && element!=='void') dmg *= 0.55;
   if (G.setsActive.kindling>=2 && en.burn>0) dmg *= 1.25;
   if (opts.deleteArmor) en.armor = 0;
@@ -853,6 +891,12 @@ function damageEnemy(en, amount, element, opts={}){
     en.armor -= absorbed; dmg -= absorbed;
   }
   en.hp -= dmg; en.flash = 0.08;
+  const thornAff = en.affixes?.find(a=>a.thorn);
+  if (thornAff && en.hp>0 && G.t>(en.thornCd??-1) && amount>0){ // triggers on hit, even if armor ate it
+    en.thornCd = G.t + 1;
+    addText(en.x, en.y-en.r-14, '✦ thorned', '#ffd24d');
+    damageFirewall(thornAff.thorn, 'neutral', en.x, '✦', { source:'thorned affix' });
+  }
   if (dmg>=3) sfx('hit', element);
   if (settings.dmgnum && dmg>=1 && !opts.quiet) addText(en.x+rand(-8,8), en.y-en.r, String(Math.round(dmg)),
     opts.crit ? '#ffd24d' : '#d7e3f4', opts.crit);
@@ -860,13 +904,21 @@ function damageEnemy(en, amount, element, opts={}){
   if (vamp>0 && dmg>0){
     gainArmor(dmg*vamp*0.35);
     if (S.vampRepair) gainFw(dmg*vamp*S.vampRepair);
-    if (!settings.reduced) G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.25, max:0.25});
+    G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.35, max:0.35, element:'poison'});
   }
   if (en.hp<=0) killEnemy(en, element);
 }
 function killEnemy(en, element){
   if (en.dead) return; en.dead = true;
   G.kills++;
+  comboKill();
+  if (powerActive('explodekills')){
+    burst(en.x, en.y, 'fire', 16, 76);
+    attrText('explodekills', en.x, en.y-en.r-12, '✸ kill explosion', elColor('fire'));
+    for (const o of G.enemies)
+      if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<76)
+        damageEnemy(o, 18*effStats().dmgMul, 'fire');
+  }
   if (S.harvestEvery && G.kills % S.harvestEvery === 0){
     addText(W/2, firewallY()+40, '木 harvest', elColor('wood'), true);
     burst(W/2, firewallY()+60, 'wood', 24, 190); // harvest nova ring (promised in card visual)
@@ -887,8 +939,8 @@ function killEnemy(en, element){
     gainFw(heal);
     if (S.absolutionOverflow && G.fw>=G.fwMax-0.01)
       gainArmor(heal*0.5);
-    if (!settings.reduced && heal>0.2)
-      G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.3, max:0.3, element:'holy'});
+    if (heal>0.2)
+      G.particles.push({kind:'tether', x:en.x, y:en.y, life:0.35, max:0.35, element:'holy'});
     if (S.absolutionCleanse)
       for (const o of G.enemies) if(!o.dead && Math.hypot(o.x-en.x,o.y-en.y)<90) cleanseEnemy(o, true);
   }
@@ -904,6 +956,11 @@ function killEnemy(en, element){
     child.x = en.x+rand(-24,24); child.y = Math.max(en.y+rand(-10,10), firewallY()+26);
     child.hp = child.maxHp = en.maxHp*0.35; child.r = 11;
   }
+  if (en.affixes.some(a=>a.explode) && S.canopyBlockExplode){
+    // canopy ate the blast: show the absorb, don't just omit the shrapnel
+    burstFx(en.x, en.y, 'wood', 64);
+    addText(en.x, en.y-en.r-12, '❧ canopy absorbed ✸', elColor('wood'), true, true);
+  }
   if (en.affixes.some(a=>a.explode) && !S.canopyBlockExplode){
     // explosive affix: shrapnel visibly flies to the firewall, THEN damages
     // it (was: instant remote damage with no readable source — oz round 5)
@@ -912,10 +969,13 @@ function killEnemy(en, element){
     addText(en.x, en.y-en.r-10, '✸', '#ff7a59', true);
     G.shrapnel.push({ x:en.x, y:en.y, sx:en.x, sy:en.y, tx:en.x, ty:firewallY(), t:0, dur:0.5, dmg });
   }
-  if (S.cdRefundOnKill) for (const id of Object.keys(G.orbTimers))
-    G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.cdRefundOnKill);
-  if (S.pactRepair) gainFw(S.pactRepair);
-  if (en.elite && S.gcEliteArmor) gainArmor(S.gcEliteArmor);
+  if (S.cdRefundOnKill){ for (const id of Object.keys(G.orbTimers))
+      G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.cdRefundOnKill);
+    attrText('cdrefund', G.launcherX*W, launcherY()-58, '↺ cooldown refund', '#9fe8c1'); }
+  if (S.pactRepair){ gainFw(S.pactRepair);
+    attrText('pactrepair', en.x, en.y-en.r-12, '🩸 pact repair', elColor('poison')); }
+  if (en.elite && S.gcEliteArmor){ gainArmor(S.gcEliteArmor);
+    addText(en.x, en.y-en.r-14, `♻ gc armor +${S.gcEliteArmor}`, '#9fe8c1', true, true); }
   if (S.wildfirePop && en.burn>0 && !S.chainReaction){
     burst(en.x, en.y, 'fire', 14, 70);
     for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<70)
@@ -951,7 +1011,9 @@ function killEnemy(en, element){
   }
 }
 function gainXp(n){
-  G.xp += n * S.xpMul * tuning.xpRate;
+  G.xp += n * S.xpMul * tuning.xpRate
+    * ((G.combo||0)>=10 ? 1.25 : 1)
+    * (powerActive('xp') ? 1.5 : 1) * (powerActive('xp2') ? 2 : 1);
   while (G.xp >= G.xpNext){
     G.xp -= G.xpNext; G.level++; replayEvent('levelup', { level:G.level }); slog('levelup', { level:G.level, kills:G.kills });
     if (S.ascendDmg){
@@ -966,7 +1028,8 @@ function gainXp(n){
       gainArmor(S.ascendArmor);
       if (S.ascendRepair) gainFw(S.ascendRepair);
     }
-    if (S.gcOverflow) gainArmor(Math.min(12, G.xp*0.6));
+    if (S.gcOverflow){ const ov=Math.min(12, G.xp*0.6); gainArmor(ov);
+      if (ov>0.5) attrText('gcoverflow', G.launcherX*W, launcherY()-58, `♻ gc overflow armor +${Math.round(ov)}`, '#9fe8c1', true); }
     G.xpNext = Math.round(6 + G.level*3.6 + G.level*G.level*0.12); // quadratic tail: lv40+ slows down
     G.pendingLevelups = (G.pendingLevelups||0)+1;
     sfx('level');
@@ -990,6 +1053,10 @@ function logDamage(glyph, amount, source){
   if (G.damageLog.length>12) G.damageLog.splice(0, G.damageLog.length-12);
 }
 function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
+  if (powerActive('invuln')){
+    attrText('invuln', impactX||W/2, firewallY()-30, '⬡ invulnerable', elColor('shield'));
+    return;
+  }
   const fwBefore = G.fw, armorBefore = G.armor;
   let dmg = amount * (S.impactMul||1) * (G.setsActive.terra ? 0.85 : 1);
   // attunement: deep element points resist that affinity's chewing (spec §3)
@@ -1006,6 +1073,7 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   } else {
     const absorbed = Math.min(G.armor, dmg); G.armor-=absorbed; G.fw -= (dmg-absorbed);
   }
+  if (G.fw < fwBefore) comboBreach(); // breach = hp actually lost
   G.fwFlash = 0.28; if (impactX!=null) G.fwImpactX = impactX;
   // attribution (oz round 5): every firewall hit names its source by glyph,
   // on the impact point, as a floating number, and on the firewall bar.
@@ -1043,7 +1111,7 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
 // above enemies, expands to the true radius, holds, then fades; reduced
 // motion gets a static full-radius ring that holds and fades (no expansion,
 // no rotation, no strobe); particles setting never gates it.
-function burstFx(x,y,element,radius){
+function burstFx(x,y,element,radius){ // visual-site: burst-fx
   if (!G || !(radius>0)) return;
   const fx = G.burstsFx = G.burstsFx || [];
   fx.push({ x, y, element, r:radius, t:0, dur:0.72 });
@@ -1155,7 +1223,7 @@ function endRun(ult){
     const def = findDef(pick.id);
     if (def?.rarity==='cursed') codex.cursed[def.id] = { lvl:pick.lvl, note:def.secret(pick.lvl).note };
   }
-  const score = Math.round(G.kills*10 + G.t*5 + G.level*50) * (ult?2:1);
+  const score = Math.round(G.kills*10 + G.t*5 + G.level*50) * (ult?2:1) * ((G.comboBest||0)>=100?2:1);
   if (!codex.best || score>codex.best.score) codex.best = { score, time:Math.round(G.t), ending:ult?ult.id:'segfault' };
   const endKey = ult?ult.id:'segfault';
   const prevBest = codex.bestByEnding[endKey];
@@ -1168,7 +1236,7 @@ function endRun(ult){
 `exit code: ${ult?0:139}
 ending: ${ult?ult.name+' ('+ult.trigger+')':'firewall breached'+((G.damageLog||[]).length?` by ${G.damageLog[G.damageLog.length-1].glyph} ${G.damageLog[G.damageLog.length-1].source}`:'')}
 time: ${fmtTime(G.t)}   level: ${G.level}   kills: ${G.kills}
-score: ${score}
+score: ${score}${(G.comboBest||0)>=100?' (combo ×100: score ×2)':''}   best combo: ×${G.comboBest||0}
 orbs: ${Object.entries(G.orbsOwned).map(([id,l])=>`${findDef(id).name} lv${l}`).join(', ')}
 passives: ${G.picks.map(p=>`${findDef(p.id).name} lv${p.lvl}`).join(', ')||'none'}
 elements: ${Object.entries(pts).filter(([,v])=>v>0).map(([k,v])=>`${ELEMENTS[k].glyph}${v}`).join(' ')}
@@ -1474,7 +1542,7 @@ function renderEnding(lx, ly){
 // ---------- save / resume ----------
 function saveRun(){
   if (!G || G.ended) return;
-  const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, currentOffers, ...rest } = G;
+  const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, currentOffers, pegEvent, powerups, ...rest } = G;
   store.set('save', { ...rest,
     enemies: enemies.filter(e=>!e.boss).slice(0,80).map(e=>({ defId:e.def.id, affinity:e.affinity,
       x:e.x, y:e.y, hp:e.hp, maxHp:e.maxHp, elite:e.elite, name:e.name })) });
@@ -1486,6 +1554,308 @@ function loadSave(){
       speed:def.speed, dmg:def.dmg, xp:def.xp, affixes:[], burn:0,burnDps:0,venom:0,venomDps:0,
       slow:0,slowPct:0,chew:0,elite:e.elite,name:e.name,armor:0,flash:0 }; });
   return s;
+}
+
+
+// ---------- attribution text (round 18 silent-economy pass) ----------
+// numbers moving with no visible cause read as bugs. attrText names the
+// source at the site, throttled per key so late chaos stays readable;
+// force=true for rare/important events.
+function attrText(key, x, y, str, color, force){ // visual-site: economy-attr
+  if (!G) return;
+  G.attrCd = G.attrCd || {};
+  if (!force && G.t - (G.attrCd[key]||-9) < 1.6) return;
+  G.attrCd[key] = G.t;
+  addText(x, y, str, color, false, !!force);
+}
+
+// ---------- peg lattice events (oz 2026-12-19) ----------
+// pegs are weather, not the board: a formation flies in occasionally,
+// hangs 20-30s scrambling the straight-down stream, flies out. telegraphed
+// ghost outline + diegetic dump line first. some pegs destructible (break
+// = xp), some solid. pegs charge on hit; at 3 charge a peg zaps nearby
+// enemies (lightning) — scramble that pays off if you lean in. frequency
+// rises late; never during boss intro window or an ultimate sequence.
+const PEG_PATTERNS = ['staggered','diamond','ring','diagonal'];
+function pegPatternPoints(name){
+  const pts = [], cx = W/2, top = firewallY()+86, bot = Math.min(H-150, firewallY()+330);
+  const midY = (top+bot)/2;
+  if (name==='staggered'){
+    for (let row=0; row<4; row++){
+      const y = top + row*(bot-top)/3, n = 5 + (row%2);
+      for (let i=0;i<n;i++) pts.push([W*(i+0.5)/n + (row%2?14:-14), y]);
+    }
+  } else if (name==='diamond'){
+    const rx = W*0.36, ry = (bot-top)/2;
+    for (let i=0;i<14;i++){ const a=i/14*Math.PI*2;
+      pts.push([cx+Math.cos(a)*rx, midY+Math.sin(a)*ry]); }
+    pts.push([cx,midY],[cx-rx*0.5,midY],[cx+rx*0.5,midY],[cx,midY-ry*0.5],[cx,midY+ry*0.5]);
+  } else if (name==='ring'){
+    const rx = W*0.34, ry = (bot-top)/2;
+    for (let i=0;i<16;i++){ const a=i/16*Math.PI*2;
+      pts.push([cx+Math.cos(a)*rx, midY+Math.sin(a)*ry]); }
+    for (let i=0;i<8;i++){ const a=i/8*Math.PI*2+0.4;
+      pts.push([cx+Math.cos(a)*rx*0.55, midY+Math.sin(a)*ry*0.55]); }
+  } else { // diagonal wall with gaps
+    for (let i=0;i<13;i++){
+      if (i%4===2) continue; // the gaps are the way through
+      pts.push([W*0.10 + i*(W*0.80/12), top + i*((bot-top)/12)]);
+      pts.push([W*0.90 - i*(W*0.80/12), top + i*((bot-top)/12)]);
+    }
+  }
+  return pts.map(([x,y])=>[clamp(x,26,W-26), clamp(y,firewallY()+52,H-110)]);
+}
+function pegEventTick(dt){
+  const ev = G.pegEvent;
+  if (!ev){
+    if (G.t < (G.pegNext||80) || G.ending || G.ended) return;
+    // never during boss intro: boss spawned in last 6s or about to (next 6s)
+    const bossSoon = BOSSES.some(bd=>!G.bossesSpawned[bd.id] && bd.at-G.t<6 && bd.at-G.t>-1);
+    const bossFresh = G.boss && !G.boss.dead && G.t-(G.bossSpawnedAt||-99)<6;
+    if (bossSoon || bossFresh){ G.pegNext = G.t + 8; return; }
+    const pattern = choice(PEG_PATTERNS);
+    const pts = pegPatternPoints(pattern);
+    const hpBase = 26 * (1 + G.t/240);
+    G.pegEvent = { pattern, phase:'telegraph', t:0, hang:rand(20,30),
+      pegs:pts.map(([x,y])=>{ const solid = rng()<0.35;
+        return { x, y, tx:x, ty:y, r:9, solid, hp:solid?Infinity:hpBase*rand(0.8,1.3),
+          maxHp:hpBase, charge:0, flash:0, dead:false, hitCd:0 }; }) };
+    G.pegCount = (G.pegCount||0)+1;
+    banner(`incoming: peg lattice [${pattern}]`);
+    slog('peg-lattice-telegraph', { pattern, pegs:pts.length, hang:r3(G.pegEvent.hang) });
+    replayEvent('peg-lattice', { pattern, phase:'telegraph' });
+    return;
+  }
+  ev.t += dt;
+  for (const pg of ev.pegs){ pg.flash=Math.max(0,(pg.flash||0)-dt); pg.hitCd=Math.max(0,(pg.hitCd||0)-dt); }
+  if (ev.phase==='telegraph' && ev.t>=2.2){
+    ev.phase='enter'; ev.t=0;
+    // fly in from nearest side / top; reduced motion: calm fade-in place
+    for (const pg of ev.pegs){
+      if (settings.reduced){ pg.x=pg.tx; pg.y=pg.ty; }
+      else if (pg.tx<W/2){ pg.x=-30; pg.y=pg.ty; } else { pg.x=W+30; pg.y=pg.ty; }
+    }
+    slog('peg-lattice-enter', { pattern:ev.pattern });
+    replayEvent('peg-lattice', { pattern:ev.pattern, phase:'enter' });
+  } else if (ev.phase==='enter'){
+    const k = settings.reduced ? 1 : clamp(ev.t/1.1,0,1), ease = 1-(1-k)*(1-k);
+    for (const pg of ev.pegs){
+      const sx = pg.tx<W/2 ? -30 : W+30;
+      pg.x = settings.reduced ? pg.tx : sx + (pg.tx-sx)*ease;
+      pg.y = pg.ty;
+    }
+    if (k>=1){ ev.phase='hang'; ev.t=0;
+      for (const pg of ev.pegs){ pg.x=pg.tx; pg.y=pg.ty; } }
+  } else if (ev.phase==='hang'){
+    if (ev.t>=ev.hang){ ev.phase='exit'; ev.t=0;
+      banner('peg lattice departing');
+      slog('peg-lattice-exit', { pattern:ev.pattern,
+        remaining:ev.pegs.filter(pg=>!pg.dead).length });
+      replayEvent('peg-lattice', { pattern:ev.pattern, phase:'exit' }); }
+  } else if (ev.phase==='exit'){
+    const k = settings.reduced ? 1 : clamp(ev.t/1.0,0,1), ease = k*k;
+    for (const pg of ev.pegs){
+      const ex = pg.tx<W/2 ? -40 : W+40;
+      pg.x = settings.reduced ? pg.tx : pg.tx + (ex-pg.tx)*ease;
+    }
+    if (k>=1){
+      G.pegEvent = null;
+      // frequency rises late: ~95-130s early -> ~45-70s past 10:00
+      const base = clamp(115 - G.t/9, 48, 115);
+      G.pegNext = G.t + rand(base*0.85, base*1.2);
+      slog('peg-lattice-gone', { nextIn:r3(G.pegNext-G.t) });
+    }
+  }
+}
+function pegZap(pg){
+  // charged peg discharges: lightning to enemies within 105px, attributed
+  const dmg = (16 + G.t/14) * effStats().dmgMul;
+  burstFx(pg.x, pg.y, 'lightning', 105);
+  addText(pg.x, pg.y-16, '⚡ peg zap', elColor('lightning'));
+  slog('peg-zap', { x:Math.round(pg.x), y:Math.round(pg.y) });
+  for (const en of G.enemies){
+    if (en.dead || Math.hypot(en.x-pg.x,en.y-pg.y)>105+en.r) continue;
+    G.particles.push({kind:'arc', x:pg.x, y:pg.y, tx:en.x, ty:en.y, life:0.3, max:0.3, element:'lightning'});
+    damageEnemy(en, dmg, 'lightning');
+  }
+}
+function pegBallCollide(b){
+  const ev = G.pegEvent;
+  if (!ev || (ev.phase!=='hang' && ev.phase!=='enter')) return;
+  for (const pg of ev.pegs){
+    if (pg.dead) continue;
+    const dx=b.x-pg.x, dy=b.y-pg.y, d=Math.hypot(dx,dy), min=b.r+pg.r;
+    if (d>=min || d===0) continue;
+    // reflect velocity about the peg normal, keep most speed (pachinko)
+    const nx=dx/d, ny=dy/d, dot=b.vx*nx+b.vy*ny;
+    b.x = pg.x + nx*min; b.y = pg.y + ny*min;
+    if (dot<0){ b.vx -= 1.82*dot*nx; b.vy -= 1.82*dot*ny; }
+    if (pg.hitCd>0) continue;
+    pg.hitCd = 0.18; pg.flash = 0.15;
+    pg.charge = (pg.charge||0)+1;
+    sfx('hit','lightning');
+    if (!pg.solid){
+      pg.hp -= Math.max(4, b.dmg*0.6);
+      if (pg.hp<=0){ pg.dead=true;
+        const xp = 2 + Math.floor(G.t/180);
+        gainXp(xp);
+        addText(pg.x, pg.y-14, `○ peg +${xp}xp`, '#d7e3f4');
+        burst(pg.x, pg.y, 'neutral', 10, 34);
+        slog('peg-break', { xp });
+        continue;
+      }
+    }
+    if (pg.charge>=3){ pg.charge=0; pegZap(pg); }
+  }
+}
+
+
+// ---------- combo counter (oz 2026-12-19) ----------
+// kills refresh a ~2.5s decay timer; lapse resets; a breach (firewall hp
+// actually lost) halves it, at most once per 3s so pile impacts don't
+// zero it instantly. thresholds: x10 +xp, x25 crit, x50 cooldown shave,
+// x100 score x2 + dump line. high combo raises power-up odds (below).
+const COMBO_WINDOW = 2.5;
+function comboKill(){
+  const before = G.combo||0;
+  G.combo = before+1;
+  if (!powerActive('combofreeze')) G.comboTimer = COMBO_WINDOW;
+  else G.comboTimer = Math.max(G.comboTimer, COMBO_WINDOW);
+  G.comboBest = Math.max(G.comboBest||0, G.combo);
+  for (const th of [10,25,50,100]){
+    if (before<th && G.combo>=th){
+      const label = {10:'×10 combo: +xp',25:'×25 combo: +crit',
+        50:'×50 combo: cooldowns shaved',100:'×100 combo: score ×2 — the horde notices'}[th];
+      banner(label);
+      addText(G.launcherX*W, launcherY()-76, label, '#ffd24d', true, true);
+      slog('combo-threshold', { combo:G.combo, threshold:th });
+      replayEvent('combo', { combo:G.combo, threshold:th });
+    }
+  }
+}
+function comboTick(dt){
+  if (!G.combo) return;
+  if (powerActive('combofreeze')){ G.comboTimer = Math.max(G.comboTimer, 0.5); return; }
+  G.comboTimer -= dt;
+  if (G.comboTimer<=0){
+    if (G.combo>=10) slog('combo-lapse', { combo:G.combo });
+    G.combo = 0; G.comboTimer = 0;
+  }
+}
+function comboBreach(){
+  if (!G.combo || G.t-(G.comboHalveAt||-9)<3) return;
+  G.comboHalveAt = G.t;
+  const before = G.combo;
+  G.combo = Math.floor(G.combo/2);
+  if (before>=4) addText(G.launcherX*W, launcherY()-76,
+    `combo halved ×${before}→×${G.combo}`, '#ff7a59', true, true);
+  slog('combo-halved', { before, after:G.combo });
+}
+
+// ---------- transient power-ups (oz 2026-12-19) ----------
+// token inside a bubble/shield: break the shield (crack stages + shield
+// bar, hp scales with run time, rarity = shell thickness/pattern), then
+// hit the exposed core to collect. drifts up with the horde; anomalous
+// drifts to the firewall and breach = lost + horde buff. same type
+// refreshes, different types stack, anomalous never self-stacks (refresh).
+const POWERUPS = [
+  { id:'dmg',      name:'+damage',        rarity:'common',    glyph:'🜂', dur:12 },
+  { id:'xp',       name:'+xp',            rarity:'common',    glyph:'✦', dur:12 },
+  { id:'cd',       name:'cooldowns down', rarity:'common',    glyph:'↺', dur:12 },
+  { id:'crit',     name:'+crit',          rarity:'common',    glyph:'★', dur:12 },
+  { id:'repair',   name:'repair field',   rarity:'common',    glyph:'✚', dur:10 },
+  { id:'dmg2',     name:'×2 damage',      rarity:'rare',      glyph:'🜂🜂', dur:10 },
+  { id:'chainhit', name:'chain on hit',   rarity:'rare',      glyph:'⚡', dur:10 },
+  { id:'magnet',   name:'magnet orbs',    rarity:'rare',      glyph:'金', dur:10 },
+  { id:'freeze',   name:'horde freeze',   rarity:'rare',      glyph:'❄', dur:3 },
+  { id:'xp2',      name:'double xp',      rarity:'rare',      glyph:'✦✦', dur:12 },
+  { id:'pierce',   name:'pierce all',     rarity:'epic',      glyph:'➤', dur:8 },
+  { id:'nocd',     name:'no cooldowns',   rarity:'epic',      glyph:'∞', dur:8 },
+  { id:'splitbounce', name:'split on bounce', rarity:'epic',  glyph:'⑂', dur:8 },
+  { id:'invuln',   name:'firewall invulnerable', rarity:'epic', glyph:'⬡', dur:8 },
+  { id:'slowmo',   name:'horde slow-mo',  rarity:'anomalous', glyph:'◐', dur:10 },
+  { id:'explodekills', name:'kills explode', rarity:'anomalous', glyph:'✸', dur:10 },
+  { id:'homing',   name:'homing orbs',    rarity:'anomalous', glyph:'◎', dur:10 },
+  { id:'combofreeze', name:'combo cannot decay', rarity:'anomalous', glyph:'×∞', dur:10 },
+];
+const PU_SHIELD = { common:30, rare:70, epic:140, anomalous:260 };
+const PU_PIPS = { common:1, rare:3, epic:5, anomalous:7 };
+function powerActive(id){ return G && (G.activePower?.[id]||0) > G.t; }
+function powerupTick(dt){
+  // spawn cadence; high combo spawns sooner and rolls rarer
+  if (G.t >= (G.powerNext||40) && !G.ending){
+    const comboBoost = G.combo>=100?3 : G.combo>=50?2.2 : G.combo>=25?1.7 : G.combo>=10?1.35 : 1;
+    const w = { common:62, rare:26*comboBoost, epic:9*comboBoost, anomalous:1.2*comboBoost };
+    let total = Object.values(w).reduce((a,b)=>a+b,0), r = rng()*total, rarity='common';
+    for (const [k,v] of Object.entries(w)){ r-=v; if (r<=0){ rarity=k; break; } }
+    const def = choice(POWERUPS.filter(x=>x.rarity===rarity));
+    const shield = PU_SHIELD[rarity] * (1 + G.t/180);
+    const pu = { type:def.id, rarity, x:rand(50,W-50), y:H-70, r:20,
+      shieldHp:shield, maxShield:shield, exposed:false,
+      vy:rand(13,20)*(rarity==='anomalous'?1.35:1), sway:rng()*10, hitCd:new Map() };
+    (G.powerups=G.powerups||[]).push(pu);
+    banner(`${def.glyph} power-up [${rarity}]: ${def.name} — break its shield`);
+    slog('powerup-spawn', { powerup:def.id, rarity, shield:Math.round(shield), combo:G.combo });
+    replayEvent('powerup', { powerup:def.id, rarity, phase:'spawn' });
+    G.powerNext = G.t + rand(30,46)/comboBoost;
+  }
+  for (const pu of (G.powerups||[])){
+    pu.y -= pu.vy*dt;
+    pu.x += Math.sin(G.t*1.6+pu.sway)*12*dt;
+    pu.x = clamp(pu.x, 28, W-28);
+    if (pu.y <= firewallY()+pu.r){
+      pu.lost = true;
+      const def = POWERUPS.find(x=>x.id===pu.type);
+      if (pu.rarity==='anomalous'){
+        G.hordeBuffUntil = G.t + 10;
+        banner(`☠ anomalous power-up breached: horde enraged 10s`);
+        addText(pu.x, firewallY()-24, '☠ horde enraged', '#ff7a59', true, true);
+        slog('powerup-breach', { powerup:pu.type, rarity:pu.rarity, hordeBuff:10 });
+      } else {
+        addText(pu.x, firewallY()-24, `${def.glyph} power-up lost`, '#8494ab');
+        slog('powerup-lost', { powerup:pu.type, rarity:pu.rarity });
+      }
+      replayEvent('powerup', { powerup:pu.type, rarity:pu.rarity, phase:'lost' });
+    }
+  }
+  if (G.powerups) G.powerups = G.powerups.filter(pu=>!pu.lost && !pu.collected);
+  if (powerActive('repair')) gainFw(G.fwMax*0.02*dt);
+}
+function collectPowerup(pu){
+  const def = POWERUPS.find(x=>x.id===pu.type);
+  pu.collected = true;
+  G.activePower = G.activePower||{};
+  G.activePower[pu.type] = G.t + def.dur; // same type refreshes; anomalous no self-stack
+  if (pu.type==='freeze') G.freezeUntil = Math.max(G.freezeUntil, G.t+def.dur);
+  banner(`${def.glyph} ${def.name} ${def.dur}s`);
+  addText(pu.x, pu.y-30, `${def.glyph} ${def.name}`, '#ffd24d', true, true);
+  burstFx(pu.x, pu.y, pu.rarity==='anomalous'?'chaos':'holy', 64);
+  slog('powerup-collect', { powerup:pu.type, rarity:pu.rarity, dur:def.dur, combo:G.combo });
+  replayEvent('powerup', { powerup:pu.type, rarity:pu.rarity, phase:'collect' });
+}
+function powerupBallCollide(b){
+  for (const pu of (G.powerups||[])){
+    if (pu.lost || pu.collected) continue;
+    const dx=b.x-pu.x, dy=b.y-pu.y, d=Math.hypot(dx,dy), min=b.r+pu.r;
+    if (d>=min || d===0) continue;
+    const nx=dx/d, ny=dy/d, dot=b.vx*nx+b.vy*ny;
+    b.x = pu.x + nx*min; b.y = pu.y + ny*min;
+    if (dot<0){ b.vx -= 1.82*dot*nx; b.vy -= 1.82*dot*ny; }
+    if (G.t-(pu.hitCd.get(b)||-9) < 0.22) continue;
+    pu.hitCd.set(b, G.t);
+    const def = POWERUPS.find(x=>x.id===pu.type);
+    if (!pu.exposed){
+      pu.shieldHp -= Math.max(4, b.dmg*0.8);
+      burst(pu.x, pu.y, 'shield', 6);
+      if (pu.shieldHp<=0){
+        pu.shieldHp = 0; pu.exposed = true;
+        addText(pu.x, pu.y-pu.r-16, `${def.glyph} core exposed — hit it!`, '#ffd24d', true, true);
+        burstFx(pu.x, pu.y, 'shield', 52);
+        slog('powerup-shield-break', { powerup:pu.type, rarity:pu.rarity });
+        replayEvent('powerup', { powerup:pu.type, rarity:pu.rarity, phase:'shield-break' });
+      }
+    } else collectPowerup(pu);
+  }
 }
 
 // ---------- update ----------
@@ -1516,11 +1886,16 @@ function update(dt){
     const b = G.boss;
     if (b.def.id==='forkbomb'){ b.spawnTimer-=dt;
       if (b.spawnTimer<=0){ b.spawnTimer=2.4;
-        const c=spawnEnemy({def:ENEMIES[0]}); c.x=b.x+rand(-50,50); c.y=b.y+rand(-20,30); } }
+        const c=spawnEnemy({def:ENEMIES[0]}); c.x=b.x+rand(-50,50); c.y=b.y+rand(-20,30);
+        burstFx(b.x, b.y, 'void', 56); // fork cue: ring + ⑂ at spawn site
+        addText(c.x, c.y-c.r-10, '⑂ fork', elColor('void')); } }
     if (b.def.id==='memleak'){ b.hp=Math.min(b.maxHp, b.hp + b.maxHp*0.004*dt);
       b.r = Math.min(72, b.r + dt*0.35); }
     if (b.mega && rng()<dt*0.5){ const c=spawnEnemy({elite:true}); c.y=H+30; }
   }
+  pegEventTick(dt);
+  comboTick(dt);
+  powerupTick(dt);
   // spawning: continuous pressure + pulses
   G.spawnTimer -= dt;
   // faster pressure (oz playtest): ~40% shorter interval, pulses earlier
@@ -1608,6 +1983,7 @@ function update(dt){
     for (const en of G.enemies) if(!en.dead && en.y < firewallY()+110)
       damageEnemy(en, S.wardPulse*e.dmgMul, 'shield'); } }
   if (S.stillRootsDps && G.stillTime>1){ G.rootsTimer-=dt; if (G.rootsTimer<=0){ G.rootsTimer=1;
+    burstFx(W/2, firewallY()+65, 'wood', 130); // still-roots dps ring at true reach
     for (const en of G.enemies) if(!en.dead && en.y < firewallY()+130)
       damageEnemy(en, S.stillRootsDps*e.dmgMul, 'wood'); } }
   if (S.fwRegen) gainFw(S.fwRegen*dt);
@@ -1668,7 +2044,7 @@ function update(dt){
       }
     }
   }
-  // ducks (secret line): wander and peck; tier 4 = giant duck demolition
+  // ducks // visual-site: secret-duck (secret line): wander and peck; tier 4 = giant duck demolition
   const duckLvl = S.ducks||0;
   while (G.ducks.length < Math.min(duckLvl,3))
     G.ducks.push({x:rand(40,W-40), y:rand(H*0.4,H*0.7), vx:rand(-40,40), vy:rand(-30,30), peck:0});
@@ -1716,8 +2092,18 @@ function update(dt){
         zd.meter += 1 + S.zeroDayBonus; burst(b.x, H-30, 'neutral', 6); }
       if (b.def.tags.behavior!=='boomerang') b.life = 0;
     }
-    if (b.def.magnet){ // lodestone: drag enemies toward the orb, visibly
-      const mr = b.def.magnet * (b.lvl>=2?1.4:1);
+    pegBallCollide(b);
+    powerupBallCollide(b);
+    if (powerActive('homing') && G.enemies.length){
+      let best=null, bd=1e9;
+      for (const en of G.enemies){ if (en.dead) continue;
+        const dd=Math.hypot(en.x-b.x,en.y-b.y); if (dd<bd){ bd=dd; best=en; } }
+      if (best && bd>10){ const sp2=Math.hypot(b.vx,b.vy)||1;
+        b.vx += (best.x-b.x)/bd*sp2*2.2*dt; b.vy += (best.y-b.y)/bd*sp2*2.2*dt; }
+    }
+    if (b.def.magnet || powerActive('magnet')){ // lodestone / magnet power-up drag
+      const mr = Math.max(b.def.magnet ? b.def.magnet * (b.lvl>=2?1.4:1) : 0,
+        powerActive('magnet') ? 90 : 0);
       for (const en of G.enemies){
         if (en.dead) continue;
         const dx=b.x-en.x, dy=b.y-en.y, dd=Math.hypot(dx,dy);
@@ -1827,6 +2213,12 @@ function update(dt){
           if (fz && rng()<fz){ en.frozen = Math.max(en.frozen||0, 1);
             addText(en.x, en.y-en.r-8, '❄ frozen', elColor('frost')); }
         }
+        if (S.knockbackBonus>0 && !en.dead){ // repulsion field spiral pulse
+          burstFx(en.x, en.y, 'air', 46);
+          attrText('repulsion', en.x, en.y-en.r-14, '🜁 repulsion', elColor('air'));
+        }
+        if (S.freezeChance>0 && en.chill>0 && !en.dead)
+          attrText('permafrost', en.x, en.y-en.r-14, '❄ permafrost', elColor('frost'));
         const kb = ((def.knockback||0) + S.knockbackBonus) * S.knockbackMul;
         if (!en.dead && kb>0){
           const shove = (o, amt) => { o.kbVy = Math.max(o.kbVy||0, amt/clamp(o.r/16,0.7,2.6));
@@ -1862,7 +2254,7 @@ function update(dt){
               const dd=Math.hypot(o.x-from.x,o.y-from.y); if (dd<bd){ bd=dd; best=o; } }
             if (!best) break;
             hitSet.add(best);
-            G.particles.push({kind:'arc', x:from.x, y:from.y, tx:best.x, ty:best.y, life:0.18, max:0.18, element:'lightning'});
+            G.particles.push({kind:'arc', x:from.x, y:from.y, tx:best.x, ty:best.y, life:0.34, max:0.34, element:'lightning'});
             damageEnemy(best, arcDmg, 'lightning');
             from = best;
           }
@@ -1870,7 +2262,7 @@ function update(dt){
             damageEnemy(en, arcDmg*0.5, 'lightning');
           if (S.skyBolt && G.fireCount%5===0 && G.enemies.length){
             const c = G.enemies.reduce((a,o)=>o.dead?a:(a&&a.y<o.y?a:o), null);
-            if (c){ G.particles.push({kind:'arc', x:c.x, y:firewallY(), tx:c.x, ty:c.y, life:0.25, max:0.25, element:'lightning'});
+            if (c){ G.particles.push({kind:'arc', x:c.x, y:firewallY(), tx:c.x, ty:c.y, life:0.4, max:0.4, element:'lightning'});
               addText(c.x, c.y-c.r-12, '⚡', elColor('lightning'), true); burstFx(c.x, c.y, 'lightning', 80);
               for (const o of G.enemies) if (!o.dead && Math.hypot(o.x-c.x,o.y-c.y)<80)
                 damageEnemy(o, 20*e.dmgMul, 'lightning'); }
@@ -1908,12 +2300,26 @@ function update(dt){
         }
         if (def.id==='pebble' && b.lvl>=5 && rng()<0.10)
           damageEnemy(en, b.dmg*e.dmgMul, 'neutral', { crit:true });
-        if (def.tags.behavior==='bounce'){
+        if (powerActive('chainhit') && !en.dead){
+          let best=null, bd=110;
+          for (const o of G.enemies){ if (o===en||o.dead) continue;
+            const dd=Math.hypot(o.x-en.x,o.y-en.y); if (dd<bd){ bd=dd; best=o; } }
+          if (best){ G.particles.push({kind:'arc', x:en.x, y:en.y, tx:best.x, ty:best.y,
+              life:0.3, max:0.3, element:'lightning'});
+            damageEnemy(best, b.dmg*0.5*e.dmgMul, 'lightning'); }
+        }
+        if (def.tags.behavior==='bounce' && !powerActive('pierce')){
           // low restitution: deflect and keep falling, rarely back up
           const nx=(b.x-en.x)/(d||1), ny=(b.y-en.y)/(d||1), s2=Math.hypot(b.vx,b.vy);
           b.vx = nx*s2*tuning.restitution;
           b.vy = ny*s2*tuning.restitution + 60; // downward bias, pachinko-style
           b.hitsLeft--;
+          if (powerActive('splitbounce') && !b.puSplit && G.balls.length<240){
+            const child = Object.assign({}, b, { x:b.x+14, y:b.y, vx:-b.vx+60,
+              hitsLeft:3, hitCd:new Map(), trail:[], puSplit:true, life:4 });
+            G.balls.push(child);
+            attrText('splitbounce', b.x, b.y-16, '⑂ split', elColor('metal'));
+          }
         }
         if (b.hitsLeft<=0){ b.life=0; break; }
       }
@@ -1943,9 +2349,13 @@ function update(dt){
     }
     if (en.venom>0){ en.venom-=dt; en.hp -= en.venomDps*dt; // poison bypasses armor
       if (en.hp<=0){ killEnemy(en,'poison'); continue; } }
-    if (en.affixes.some(a=>a.warded)){ en.burn=0; en.venom=0; en.chill=0; en.curseStacks=0; }
+    if (en.affixes.some(a=>a.warded)){
+      if (en.burn>0||en.venom>0||en.chill>0||en.curseStacks>0)
+        attrText('warded'+Math.round(en.x), en.x, en.y-en.r-16, '⛨ warded: statuses wiped', '#e6eefc');
+      en.burn=0; en.venom=0; en.chill=0; en.curseStacks=0; }
     const regen = en.affixes.find(a=>a.regen);
-    if (regen) en.hp = Math.min(en.maxHp, en.hp + regen.regen*dt);
+    if (regen){ en.hp = Math.min(en.maxHp, en.hp + regen.regen*dt);
+      if (en.hp<en.maxHp) attrText('regen'+Math.round(en.x/40), en.x, en.y-en.r-16, '↻ regenerating', '#9fe8c1'); }
     en.slow = Math.max(0, en.slow-dt); if (en.slow===0) en.slowPct=0;
     en.chill = Math.max(0, (en.chill||0)-dt);
     en.frozen = Math.max(0, (en.frozen||0)-dt);
@@ -1954,7 +2364,9 @@ function update(dt){
     if (en.def.zigzag && !frozen) en.x += Math.sin(G.t*3+(en.seed||0))*46*dt;
     const speedMul = bannerBoost * (frozen||en.frozen>0?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
       * ((G.orbsOwned.umbra>=5 && en.curseStacks) ? Math.max(0.45, 1-en.curseStacks*0.03) : 1)
-      * S.hordeSpeedMul * tuning.enemySpeed;
+      * S.hordeSpeedMul * tuning.enemySpeed
+      * (powerActive('slowmo') ? 0.35 : 1)
+      * (G.t<(G.hordeBuffUntil||0) ? 1.3 : 1);
     if (S.rootDrag && en.slow>0 && en.y < firewallY()+150) en.y += 14*dt;
     const targetY = firewallY() - en.r + 6;
     en.kbVy = en.kbVy||0; en.stun = Math.max(0,(en.stun||0)-dt);
@@ -2003,7 +2415,8 @@ function update(dt){
           G.armor-=stolen; logDamage('♥', stolen, `${en.name||en.def.name} leeched armor`);
           addText(en.x, firewallY()-34, `♥ armor -${Math.round(stolen)}`, '#ff7ad9', false, true); }
         const vamp = en.affixes.find(a=>a.vampHeal);
-        if (vamp) en.hp = Math.min(en.maxHp, en.hp + en.dmg*vamp.vampHeal);
+        if (vamp){ en.hp = Math.min(en.maxHp, en.hp + en.dmg*vamp.vampHeal);
+          addText(en.x, en.y-en.r-16, '♥ vampiric heal', '#ff7ad9'); }
         const mass = clamp(en.r/16, 0.7, 2.6); // brutes/boss shove less, runners fly
         en.kbVy = tuning.barricadeKnockback * S.thornsKbMul / mass;
         en.stun = tuning.barricadeStun * (en.boss?0.5:1);
@@ -2034,8 +2447,9 @@ function update(dt){
   if (G.setsActive.terra>=2) gainArmor(1.5*dt);
   if (S.hexTick){ G.hexTimer = (G.hexTimer==null?3:G.hexTimer) - dt;
     if (G.hexTimer<=0){ G.hexTimer = 3;
-      for (const o of G.enemies) if (!o.dead && o.curseStacks>0)
-        damageEnemy(o, S.hexPulse*0.8*e.dmgMul, 'dark', { quiet:true }); } }
+      for (const o of G.enemies) if (!o.dead && o.curseStacks>0){
+        burstFx(o.x, o.y, 'dark', 44);
+        damageEnemy(o, S.hexPulse*0.8*e.dmgMul, 'dark', { quiet:true }); } } }
   if (S.meditateXp && G.stillTime*S.meditateRate>=2) gainXp(S.meditateXp*dt*2);
   checkUltimates(dt);
   if (G.pendingLevelups>0 && !G.ending){ G.pendingLevelups--; openLevelup(); }
@@ -2165,7 +2579,7 @@ function drawCooldowns(){
     }
   });
 }
-function drawThemeAmbient(th, t){
+function drawThemeAmbient(th, t){ // visual-site: theme-ambient
   // theme set-dressing: glyph fields / framing / weather. deterministic hash
   // positions; reduced motion = static frame, no drift, no tears.
   const calm = settings.reduced;
@@ -2201,6 +2615,50 @@ function drawThemeAmbient(th, t){
       const y=((eHash(i*11+4)*H + (calm?0:t*22*(0.5+eHash(i+40))))%(H+24))-12;
       ctx.fillText('木', x, y);
     }
+  } else if (th.id==='dawn'){
+    // sun disc + ray ticks top-center, ☀ glyphs rising, horizon line
+    const sx=W/2, sy=54;
+    ctx.strokeStyle=elColor('holy'); ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.arc(sx,sy,22,0,7); ctx.stroke();
+    for (let i=0;i<12;i++){ const a=i*Math.PI/6 + (calm?0:t*0.05);
+      ctx.beginPath(); ctx.moveTo(sx+Math.cos(a)*27,sy+Math.sin(a)*27);
+      ctx.lineTo(sx+Math.cos(a)*38,sy+Math.sin(a)*38); ctx.stroke(); }
+    ctx.fillStyle=elColor('holy'); ctx.font='bold 18px monospace';
+    ctx.fillText('☀', sx, sy+6);
+    ctx.font='15px monospace'; ctx.globalAlpha=0.6;
+    for (let i=0;i<16;i++){
+      const x=eHash(i*7+3)*W;
+      const y=H-(((eHash(i*11+5)*H + (calm?0:t*16*(0.4+eHash(i))))%(H+24))-12);
+      ctx.fillText('☀', x, y);
+    }
+    ctx.globalAlpha=1;
+  } else if (th.id==='eclipse'){
+    // black disc with corona ring top-center, ☾ field, star ticks
+    const sx=W/2, sy=54;
+    ctx.fillStyle='#000'; ctx.beginPath(); ctx.arc(sx,sy,24,0,7); ctx.fill();
+    ctx.strokeStyle=elColor('dark'); ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(sx,sy,26,0,7); ctx.stroke();
+    ctx.setLineDash([4,6]); ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(sx,sy,34,calm?0:t*0.1,calm?7:t*0.1+7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle=elColor('dark'); ctx.font='16px monospace';
+    for (let i=0;i<20;i++){
+      const x=eHash(i*13+7)*W, y=((eHash(i*17+9)*H + (calm?0:t*6*(0.4+eHash(i+30))))%(H+24))-12;
+      ctx.fillText(i%3?'✦':'☾', x, y);
+    }
+  } else if (th.id==='twilight'){
+    // split field: dawn half / eclipse half, ◐ seam glyphs down the middle
+    ctx.globalAlpha=0.5; ctx.font='15px monospace';
+    ctx.fillStyle=elColor('holy');
+    for (let i=0;i<12;i++){ const x=eHash(i*7+1)*W*0.46, y=eHash(i*11+2)*H;
+      ctx.fillText('☀', x, calm?y:(y+t*10)%H); }
+    ctx.fillStyle=elColor('dark');
+    for (let i=0;i<12;i++){ const x=W*0.54+eHash(i*13+4)*W*0.44, y=eHash(i*17+6)*H;
+      ctx.fillText('☾', x, calm?y:(y+t*10)%H); }
+    ctx.globalAlpha=0.85; ctx.fillStyle='#d7e3f4'; ctx.font='bold 16px monospace';
+    for (let y=40;y<H;y+=86) ctx.fillText('◐', W/2, y);
+    ctx.strokeStyle='rgba(215,227,244,0.35)'; ctx.lineWidth=1.5; ctx.setLineDash([8,8]);
+    ctx.beginPath(); ctx.moveTo(W/2,0); ctx.lineTo(W/2,H); ctx.stroke(); ctx.setLineDash([]);
+    ctx.globalAlpha=1;
   } else if (th.id==='thermal'){
     ctx.fillStyle=elColor('fire'); ctx.font='18px monospace';
     for (const [x,y] of [[20,30],[W-20,30],[20,H-18],[W-20,H-18]]) ctx.fillText('🜂', x, y);
@@ -2212,9 +2670,42 @@ function drawThemeAmbient(th, t){
     }
   }
 }
+
+// visual promise coverage (round 18): every `visual:` string in data.js is
+// a promise; this registry names the render site that keeps it. nothing in
+// the engine reads .visual at runtime, so tools/check-visuals.js enforces
+// the contract: a new visual: promise without a coverage entry (or a
+// coverage site whose marker vanished from the render code) fails the check.
+const VISUAL_COVERAGE = {
+  pebble:'orb-shape', ember:'orb-shape', seed:'orb-shape', nullshard:'orb-shape',
+  aegis:'orb-shape', venom:'orb-shape', boomerang:'orb-shape', siphon:'tether',
+  thornseed:'orb-shape', halo:'burst-fx', umbra:'orb-shape', frostbite:'orb-shape',
+  glacier:'orb-shape', boulder:'orb-shape', shrapnel:'orb-shape', tesla:'orb-shape',
+  gust:'orb-shape', chaosorb:'orb-shape', fireburst:'burst-fx', lodestone:'orb-shape',
+  sprout:'orb-shape',
+  sudo:'launcher-cues', overclock:'passive-visuals', entropy:'launcher-cues',
+  plating:'firewall-cues', fortress:'passive-visuals', thorns:'firewall-cues',
+  rooted:'launcher-cues', chainrxn:'burst-fx', 'searing area':'orb-shape', napalm:'pool-zones',
+  'deep roots':'passive-visuals', photosynthesis:'passive-visuals', canopy:'passive-visuals',
+  fang:'tether', checksum:'launcher-cues', echo:'launcher-cues', gc:'passive-visuals',
+  bloodpact:'passive-visuals', rainbow:'passive-visuals', monoculture:'passive-visuals',
+  daemon:'launcher-cues', 'wildfire heart':'firewall-cues', absolution:'firewall-cues',
+  'blood tithe':'launcher-cues', fork:'launcher-cues', repulsion:'launcher-cues',
+  permafrost:'enemy-cues', static:'launcher-cues', seismic:'burst-fx',
+  harvest:'launcher-cues', backfire:'burst-fx', ascension:'burst-fx',
+  meditation:'launcher-cues', hexres:'burst-fx', bloodlust:'launcher-cues',
+  longgame:'launcher-cues', desperation:'launcher-cues', crowd:'launcher-cues',
+  attunement:'launcher-cues', loadeddice:'launcher-cues',
+  rmrf:'curse-cues', techdebt:'curse-cues', duck:'secret-duck',
+  kindling:'set-visuals', dawn:'set-visuals', eclipse:'set-visuals', rime:'set-visuals',
+  storm:'set-visuals', terra:'set-visuals', masterofnone:'set-visuals', wildfire:'enemy-cues',
+  captcha:'boss-cues', forkbomb:'boss-cues', kernelpanic:'boss-cues',
+  memleak:'boss-cues', segfaultprime:'boss-cues',
+};
+
 // nine owed passive visuals (round 17): each owned passive reads on field
 // by shape/glyph/pattern, never color alone. lvl scales count/size.
-function renderPassiveVisuals(fy, pts){
+function renderPassiveVisuals(fy, pts){ // visual-site: passive-visuals
   const lvl = id => G.picks.find(p=>p.id===id)?.lvl||0;
   const lx = G.launcherX*W, ly = launcherY();
   ctx.textAlign='center';
@@ -2290,6 +2781,322 @@ function renderPassiveVisuals(fy, pts){
       ctx.beginPath(); ctx.moveTo(0,158); ctx.lineTo(W,158); ctx.stroke(); }
   }
 }
+
+// round 18 field cues: set bonuses, freeze field, peg lattice, curses.
+// shape/glyph/pattern identity everywhere; nothing by color alone.
+function renderSetVisuals(fy, pts){ // visual-site: set-visuals
+  ctx.textAlign='center';
+  const tier = id => G.setsActive[id]||0;
+  if (tier('dawn')){ ctx.fillStyle=elColor('holy'); ctx.font='bold 16px monospace';
+    for (let x=24;x<W;x+=48) ctx.fillText('☀', x, fy-16);
+    ctx.strokeStyle=elColor('holy'); ctx.lineWidth=2;
+    for (let x=24;x<W;x+=48){ ctx.beginPath(); ctx.moveTo(x,fy-24); ctx.lineTo(x,fy-34-tier('dawn')*6); ctx.stroke(); } }
+  if (tier('eclipse')){ const lx=G.launcherX*W, ly=launcherY();
+    ctx.fillStyle=elColor('dark'); ctx.font='bold 17px monospace';
+    for (let i=0;i<3+tier('eclipse')*2;i++){ const a=(settings.reduced?0:G.t*0.7)+i*Math.PI*2/(3+tier('eclipse')*2);
+      ctx.fillText('☾', lx+Math.cos(a)*44, ly+Math.sin(a)*44+6); } }
+  if (tier('rime')){ ctx.fillStyle=elColor('frost'); ctx.font='bold 15px monospace';
+    for (let x=20;x<W;x+=42) ctx.fillText('❄', x, fy+38);
+    ctx.strokeStyle=elColor('frost'); ctx.lineWidth=2; ctx.setLineDash([3,5]);
+    ctx.beginPath(); ctx.moveTo(0,fy+30); ctx.lineTo(W,fy+30); ctx.stroke(); ctx.setLineDash([]); }
+  if (tier('storm')){ ctx.fillStyle=elColor('lightning'); ctx.font='bold 16px monospace';
+    for (let x=28;x<W;x+=54) ctx.fillText('⚡', x, fy-16);
+    ctx.strokeStyle=elColor('lightning'); ctx.lineWidth=1.8;
+    for (let x=28;x<W;x+=54){ ctx.beginPath(); ctx.moveTo(x,fy-22);
+      ctx.lineTo(x-5,fy-32); ctx.lineTo(x+3,fy-32); ctx.lineTo(x-3,fy-42); ctx.stroke(); } }
+  if (tier('terra')){ ctx.fillStyle=elColor('earth');
+    for (let x=4;x<W;x+=44) ctx.fillRect(x, fy+12, 30, 9+tier('terra')*3);
+    ctx.font='bold 15px monospace';
+    for (let x=26;x<W;x+=88) ctx.fillText('🜃', x, fy+40); }
+  if (tier('masterofnone')){ // prism ring: one segment per element around launcher
+    const lx=G.launcherX*W, ly=launcherY();
+    const els=Object.keys(pts).filter(k=>pts[k]>0);
+    els.forEach((el,i)=>{ const a0=i/els.length*Math.PI*2, a1=(i+0.82)/els.length*Math.PI*2;
+      ctx.strokeStyle=elColor(el); ctx.lineWidth=3.5;
+      ctx.beginPath(); ctx.arc(lx,ly,52,a0,a1); ctx.stroke();
+      ctx.fillStyle=elColor(el); ctx.font='bold 12px monospace';
+      ctx.fillText(ELEMENTS[el].glyph, lx+Math.cos((a0+a1)/2)*60, ly+Math.sin((a0+a1)/2)*60+4); }); }
+}
+function renderFreezeField(){
+  if (!(G.t < G.freezeUntil)) return;
+  const remain = G.freezeUntil - G.t;
+  ctx.fillStyle='rgba(168,230,255,0.10)'; ctx.fillRect(0,firewallY(),W,H-firewallY());
+  ctx.strokeStyle='rgba(168,230,255,0.5)'; ctx.lineWidth=2; ctx.setLineDash([10,8]);
+  ctx.strokeRect(6,firewallY()+8,W-12,H-firewallY()-16); ctx.setLineDash([]);
+  ctx.fillStyle=elColor('frost'); ctx.font='bold 17px monospace'; ctx.textAlign='center';
+  for (let x=30;x<W;x+=64) for (let y=firewallY()+70;y<H-30;y+=96) ctx.fillText('❄',x,y);
+  ctx.font='bold 16px monospace';
+  ctx.fillText(`❄ horde frozen ${remain.toFixed(1)}s`, W/2, firewallY()+34);
+}
+function renderPegs(){
+  const ev = G.pegEvent; if (!ev) return;
+  ctx.textAlign='center';
+  const alpha = ev.phase==='telegraph' ? 0.45 : ev.phase==='exit' && !settings.reduced
+    ? clamp(1-ev.t,0.15,1) : 1;
+  ctx.globalAlpha = alpha;
+  for (const pg of ev.pegs){
+    if (pg.dead) continue;
+    const x = ev.phase==='telegraph' ? pg.tx : pg.x, y = pg.y;
+    if (ev.phase==='telegraph'){
+      ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=2; ctx.setLineDash([4,4]);
+      ctx.beginPath(); ctx.arc(x,y,pg.r+3,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#d7e3f4'; ctx.font='bold 12px monospace';
+      ctx.fillText(pg.solid?'◉':'○', x, y+4);
+      continue;
+    }
+    // solid ◉ filled double ring; breakable ○ hollow + hp arc. shape, not color.
+    ctx.beginPath(); ctx.arc(x,y,pg.r,0,7);
+    ctx.fillStyle = pg.flash>0 ? '#ffffff' : pg.solid ? '#d7e3f4' : '#16202f'; ctx.fill();
+    ctx.strokeStyle = pg.solid ? '#ffd24d' : '#d7e3f4'; ctx.lineWidth = pg.solid?3:2.5; ctx.stroke();
+    if (pg.solid){ ctx.beginPath(); ctx.arc(x,y,pg.r+4,0,7);
+      ctx.strokeStyle='rgba(255,210,77,0.7)'; ctx.lineWidth=1.8; ctx.stroke(); }
+    else { const frac=clamp(pg.hp/pg.maxHp,0,1);
+      ctx.strokeStyle='#9fe8c1'; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(x,y,pg.r+4,-Math.PI/2,-Math.PI/2+frac*Math.PI*2); ctx.stroke(); }
+    ctx.fillStyle = pg.solid ? '#0a0e14' : '#d7e3f4'; ctx.font='bold 11px monospace';
+    ctx.fillText(pg.solid?'◉':'○', x, y+4);
+    if (pg.charge) { ctx.fillStyle=elColor('lightning'); ctx.font='bold 11px monospace';
+      ctx.fillText('⚡'.repeat(pg.charge), x, y-pg.r-8); }
+  }
+  ctx.globalAlpha=1;
+  ctx.fillStyle='#d7e3f4'; ctx.font='bold 13px monospace';
+  const label = ev.phase==='telegraph'
+    ? `◉ peg lattice [${ev.pattern}] in ${Math.max(0,2.2-ev.t).toFixed(1)}s — ◉ solid ○ breakable`
+    : ev.phase==='hang' ? `◉ peg lattice [${ev.pattern}] ${Math.ceil(ev.hang-ev.t)}s`
+    : `◉ peg lattice [${ev.pattern}] departing`;
+  ctx.fillText(label, W/2, firewallY()+30);
+}
+function renderCurseCues(){ // visual-site: curse-cues
+  const cues = [];
+  if (S.noRepair) cues.push('⊘ no repair');
+  const curseIds = G.picks.flatMap(p=>p.curses||[]);
+  if (curseIds.includes('c-xp')) cues.push('▼ xp curse');
+  if (curseIds.includes('c-speed') || S.hordeSpeedMul>1.01) cues.push('» horde faster');
+  if (curseIds.includes('c-fw')) cues.push('☠ firewall curse');
+  const debt = G.picks.find(p=>p.id==='techdebt')?.lvl||0;
+  if (debt){ // technical debt palette shift: sickly wash grows with level
+    ctx.fillStyle=`rgba(150,255,120,${0.035*debt})`; ctx.fillRect(0,0,W,H);
+    cues.push(`☠ technical debt ×${debt}`);
+  }
+  if (!cues.length) return;
+  ctx.font='bold 12px monospace'; ctx.textAlign='left';
+  cues.forEach((c,i)=>{ const y=firewallY()+52+i*20;
+    const tw=ctx.measureText(c).width;
+    ctx.fillStyle='rgba(10,14,20,0.82)';
+    ctx.beginPath(); ctx.roundRect(6,y-13,tw+14,18,8); ctx.fill();
+    ctx.fillStyle='#ff9de2'; ctx.fillText(c,13,y); });
+}
+// launcher cues: inevitable-ult progress, scaling passives, harvest pips,
+// meditation rings, echo ghost, fork double ring, sudo orbit, entropy/static
+// motes. all glyph/shape, level/value-scaled.
+function renderLauncherCues(lx, ly, pts){ // visual-site: launcher-cues
+  ctx.textAlign='center';
+  // inevitable ultimates: progress arc + glyph + % (run must not end unannounced)
+  let ringI = 0;
+  for (const ult of ULTIMATES){
+    if (ult.trigger!=='inevitable') continue;
+    const prog = G.ultProgress[ult.id]||0;
+    const near = !prog && G.t>=ult.gate-20 && ultPointsMet(ult, pts);
+    if (!prog && !near) continue;
+    const r = 46 + ringI*10; ringI++;
+    const col = elColor(ult.element);
+    ctx.strokeStyle=col; ctx.lineWidth=3.5;
+    if (near && !prog) ctx.setLineDash([5,6]);
+    ctx.beginPath(); ctx.arc(lx,ly,r,-Math.PI/2,-Math.PI/2+Math.max(0.04,prog)*Math.PI*2); ctx.stroke();
+    ctx.setLineDash([]);
+    const a=-Math.PI/2+Math.max(0.04,prog)*Math.PI*2;
+    ctx.fillStyle=col; ctx.font='bold 16px monospace';
+    ctx.fillText(ult.glyph, lx+Math.cos(a)*r, ly+Math.sin(a)*r+6);
+    if (prog) ctx.fillText(`${ult.glyph} ${Math.floor(prog*100)}%`, lx, ly-r-10);
+  }
+  // scaling passives: glyph + tier pips + live % under the launcher
+  const rows = [];
+  const pips = v => '▮'.repeat(clamp(Math.floor(v/0.25),0,5)) || '▯';
+  if (S.killScale){ const v=Math.min(S.killCap,S.killScale*G.kills/100);
+    rows.push(`☠ bloodlust ${pips(v)} +${Math.round(v*100)}%`); }
+  if (S.timeScale){ const v=S.timeScale*(G.t/60)*(S.timeDouble&&G.t>=600?2:1);
+    rows.push(`∅ long game ${pips(v)} +${Math.round(v*100)}%`); }
+  if (S.despScale){ const v=S.despScale*(1-G.fw/Math.max(1,G.fwMax));
+    rows.push(`🜂 desperation ${pips(v)} +${Math.round(v*100)}%`); }
+  if (S.crowdScale){ const v=Math.min(S.crowdCap,S.crowdScale*G.enemies.length);
+    rows.push(`🜁 crowd ${'🌀'.repeat(clamp(1+Math.floor(G.enemies.length/14),1,4))} +${Math.round(v*100)}%`); }
+  if (S.attuneStatus){ const p=Object.values(pts).sort((a,b)=>b-a);
+    const el=deepestElement();
+    rows.push(`${ELEMENTS[el]?.glyph||'✳'} attunement ${p[0]||0}pts`); }
+  if (S.loadedDice) rows.push(`⚄ loaded dice ×${G.sacrificeStacks||0} — the house notices`);
+  if (S.harvestEvery){ const cur=G.kills%S.harvestEvery;
+    rows.push(`木 harvest ${'▮'.repeat(Math.round(cur/S.harvestEvery*5))}${'▯'.repeat(5-Math.round(cur/S.harvestEvery*5))} ${cur}/${S.harvestEvery}`); }
+  if (rows.length){
+    ctx.font='bold 12px monospace';
+    rows.forEach((row,i)=>{ const y=ly+66+i*17;
+      const tw=ctx.measureText(row).width;
+      ctx.fillStyle='rgba(10,14,20,0.78)';
+      ctx.beginPath(); ctx.roundRect(lx-tw/2-7,y-12,tw+14,17,8); ctx.fill();
+      ctx.fillStyle='#d7e3f4'; ctx.fillText(row,lx,y); });
+  }
+  // meditation: concentric rings tighten while still (ungated from rooted)
+  if (S.meditateDmg && G.stillTime>0.3){
+    const active = G.stillTime*S.meditateRate>=2;
+    ctx.strokeStyle=elColor('holy'); ctx.lineWidth=active?3:2;
+    for (let i=0;i<3;i++){ const r=20+i*11-clamp(G.stillTime*2,0,9);
+      ctx.setLineDash(i%2?[6,5]:[]);
+      ctx.beginPath(); ctx.arc(lx,ly,Math.max(8,r),0,7); ctx.stroke(); }
+    ctx.setLineDash([]);
+    if (active){ ctx.fillStyle=elColor('holy'); ctx.font='bold 13px monospace';
+      ctx.fillText('☀ meditation', lx, ly-64); }
+  }
+  // echo ghost launcher(s) beside the real one, countdown arc to next echo
+  if (S.echo){
+    const frac = 1-clamp(G.echoTimer/S.echoInterval,0,1);
+    for (let i=0;i<S.echoCount;i++){
+      const gx=lx+(i?-88:44), gy=ly;
+      ctx.globalAlpha=0.55;
+      ctx.strokeStyle=elColor('void'); ctx.lineWidth=2; ctx.setLineDash([5,5]);
+      ctx.beginPath(); ctx.arc(gx,gy,24,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(gx,gy,24,-Math.PI/2,-Math.PI/2+frac*Math.PI*2); ctx.stroke();
+      drawShape('triangle', gx, gy+6, 13, '#d7e3f4', elColor('void'));
+      ctx.fillStyle=elColor('void'); ctx.font='bold 12px monospace';
+      ctx.fillText('∅ echo', gx, gy-32);
+      ctx.globalAlpha=1;
+    }
+  }
+  // fork(): double ring + ⑂
+  if (S.twinBonus||S.twinEvery){
+    ctx.strokeStyle=elColor('metal'); ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.arc(lx,ly,34,0,7); ctx.stroke();
+    ctx.setLineDash([7,5]);
+    ctx.beginPath(); ctx.arc(lx,ly,40,0,7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle=elColor('metal'); ctx.font='bold 16px monospace';
+    ctx.fillText('⑂', lx, ly-46);
+  }
+  // sudo: # glyphs orbit the launcher
+  const sudoLvl = G.picks.find(p=>p.id==='sudo')?.lvl||0;
+  if (sudoLvl){ ctx.fillStyle='#ffd24d'; ctx.font='bold 15px monospace';
+    for (let i=0;i<2+sudoLvl;i++){ const a=(settings.reduced?0:G.t*1.3)+i*Math.PI*2/(2+sudoLvl);
+      ctx.fillText('#', lx+Math.cos(a)*36, ly+Math.sin(a)*36+5); } }
+  // entropy: ✦ motes drift around launcher (fortune, suggestive not numeric)
+  const entLvl = G.picks.find(p=>p.id==='entropy')?.lvl||0;
+  if (entLvl){ ctx.fillStyle='#ff9de2'; ctx.font='bold 14px monospace';
+    for (let i=0;i<3+entLvl*2;i++){
+      const a=(settings.reduced?i:G.t*0.6+i*2.4), r=30+((i*13)%18);
+      ctx.fillText('✦', lx+Math.cos(a)*r, ly+Math.sin(a)*r*0.7+5); } }
+  // static charge: ⚡ motes crackling on the launcher ring
+  const staticLvl = G.picks.find(p=>p.id==='static')?.lvl||0;
+  if (staticLvl){ ctx.fillStyle=elColor('lightning'); ctx.font='bold 14px monospace';
+    for (let i=0;i<2+staticLvl;i++){ const a=(settings.reduced?i*1.7:G.t*2.6+i*2.1);
+      ctx.fillText('⚡', lx+Math.cos(a)*31, ly+Math.sin(a)*31+5); } }
+  // repulsion spiral around launcher (field identity; hits pulse air rings)
+  if (S.knockbackBonus>0){
+    ctx.strokeStyle=elColor('air'); ctx.lineWidth=2; ctx.globalAlpha=0.75;
+    ctx.beginPath();
+    for (let i=0;i<=40;i++){ const a=i/40*Math.PI*4+(settings.reduced?0:G.t*2), r=8+i*0.9;
+      const x=lx+Math.cos(a)*r, y=ly+Math.sin(a)*r*0.75;
+      i?ctx.lineTo(x,y):ctx.moveTo(x,y); }
+    ctx.stroke(); ctx.globalAlpha=1;
+  }
+}
+
+// combo + power-up tokens + active chips (round 18 addendum)
+function renderComboPower(lx, ly){
+  // combo counter near launcher: glyph+number, timer bar shrinks as it drains
+  if ((G.combo||0)>=2){
+    const frac = powerActive('combofreeze') ? 1 : clamp(G.comboTimer/COMBO_WINDOW,0,1);
+    const size = 17 + Math.min(17, Math.log2(G.combo)*3.2);
+    const x = clamp(lx+86, 70, W-70), y = ly-38;
+    ctx.textAlign='center';
+    ctx.fillStyle='rgba(10,14,20,0.82)';
+    ctx.beginPath(); ctx.roundRect(x-52,y-size-8,104,size+30,10); ctx.fill();
+    ctx.fillStyle = G.combo>=50 ? '#ffd24d' : '#d7e3f4';
+    ctx.font=`bold ${Math.round(size)}px monospace`;
+    ctx.fillText(`✳ ×${G.combo}`, x, y);
+    ctx.font='bold 11px monospace';
+    ctx.fillText(powerActive('combofreeze')?'combo ∞':'combo', x, y+14);
+    // decay bar: width = remaining window (shrinks), threshold pips
+    ctx.fillStyle='#26334a'; ctx.fillRect(x-44,y+19,88,5);
+    ctx.fillStyle='#ffd24d'; ctx.fillRect(x-44,y+19,88*frac,5);
+    ctx.fillStyle='#d7e3f4'; ctx.font='10px monospace';
+    ctx.fillText([10,25,50,100].map(th=>G.combo>=th?'▮':'▯').join(''), x, y+36);
+  }
+  // active power-up chips with countdowns, left side under curse cues
+  const actives = Object.entries(G.activePower||{}).filter(([,until])=>until>G.t);
+  if (actives.length){
+    ctx.textAlign='left'; ctx.font='bold 12px monospace';
+    actives.forEach(([id,until],i)=>{
+      const def=POWERUPS.find(x=>x.id===id); if (!def) return;
+      const remain=until-G.t, frac=clamp(remain/def.dur,0,1);
+      const y=firewallY()+118+i*24;
+      const label=`${def.glyph} ${def.name} ${remain.toFixed(0)}s`;
+      const tw=ctx.measureText(label).width;
+      ctx.fillStyle='rgba(10,14,20,0.85)';
+      ctx.beginPath(); ctx.roundRect(6,y-14,Math.max(tw+16,110),21,9); ctx.fill();
+      ctx.strokeStyle=def.rarity==='anomalous'?'#ff9de2':'#ffd24d'; ctx.lineWidth=1.8;
+      ctx.stroke();
+      ctx.fillStyle='#ffd24d'; ctx.fillText(label,13,y);
+      ctx.fillStyle='#26334a'; ctx.fillRect(13,y+3,Math.max(tw,94),3);
+      ctx.fillStyle='#ffd24d'; ctx.fillRect(13,y+3,Math.max(tw,94)*frac,3);
+    });
+  }
+  if (G.t<(G.hordeBuffUntil||0)){
+    ctx.fillStyle='#ff7a59'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
+    ctx.fillText(`☠ horde enraged ${Math.ceil(G.hordeBuffUntil-G.t)}s`, W/2, firewallY()+52);
+  }
+}
+function renderPowerups(){
+  for (const pu of (G.powerups||[])){
+    const def=POWERUPS.find(x=>x.id===pu.type); if (!def) continue;
+    const pips=PU_PIPS[pu.rarity]||1;
+    const shellW = 2 + pips*0.9; // rarity = shell thickness
+    ctx.textAlign='center';
+    if (!pu.exposed){
+      // bubble/shield: thickness + dash pattern by rarity, crack stages
+      const frac=clamp(pu.shieldHp/pu.maxShield,0,1);
+      ctx.globalAlpha=0.16; ctx.fillStyle='#a8e6ff';
+      ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r,0,7); ctx.fill(); ctx.globalAlpha=1;
+      ctx.strokeStyle=pu.rarity==='anomalous'?'#ff9de2':'#a8e6ff'; ctx.lineWidth=shellW;
+      ctx.setLineDash(pu.rarity==='common'?[8,5]:pu.rarity==='rare'?[5,4]:pu.rarity==='epic'?[3,3]:[]);
+      ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.lineWidth=1.8; ctx.setLineDash([4,5]);
+      ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r+5,0,7); ctx.stroke(); ctx.setLineDash([]);
+      // cracks: stage 1 below 66%, stage 2 below 33%
+      const stage = frac<0.33?2:frac<0.66?1:0;
+      if (stage){
+        ctx.strokeStyle='#f4f8ff'; ctx.lineWidth=2;
+        for (let i=0;i<stage*4;i++){ const a=i*1.7+pu.sway;
+          ctx.beginPath();
+          ctx.moveTo(pu.x+Math.cos(a)*pu.r*0.35, pu.y+Math.sin(a)*pu.r*0.35);
+          ctx.lineTo(pu.x+Math.cos(a+0.4)*pu.r*0.7, pu.y+Math.sin(a+0.4)*pu.r*0.7);
+          ctx.lineTo(pu.x+Math.cos(a)*pu.r, pu.y+Math.sin(a)*pu.r);
+          ctx.stroke(); }
+      }
+      // shield bar above
+      ctx.fillStyle='#0d1420'; ctx.fillRect(pu.x-24,pu.y-pu.r-18,48,6);
+      ctx.fillStyle='#a8e6ff'; ctx.fillRect(pu.x-24,pu.y-pu.r-18,48*frac,6);
+      ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=1; ctx.strokeRect(pu.x-24,pu.y-pu.r-18,48,6);
+    } else {
+      // exposed core: pulsing double ring (static under reduced motion)
+      const pulse = settings.reduced?0:Math.sin(G.t*7)*3;
+      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3.5;
+      ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r-2+pulse,0,7); ctx.stroke();
+      ctx.setLineDash([6,5]); ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r+6+pulse,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#ffd24d'; ctx.font='bold 12px monospace';
+      ctx.fillText('hit core!', pu.x, pu.y-pu.r-14);
+    }
+    // core glyph + rarity pips + name (glyph/pips, never color alone)
+    ctx.fillStyle=pu.rarity==='anomalous'?'#ff9de2':'#ffd24d';
+    ctx.font='bold 17px monospace';
+    ctx.fillText(def.glyph, pu.x, pu.y+6);
+    ctx.font='bold 11px monospace';
+    ctx.fillText('◆'.repeat(pips), pu.x, pu.y+pu.r+16);
+    ctx.fillStyle='#d7e3f4'; ctx.font='bold 11px monospace';
+    ctx.fillText(`${def.name} [${pu.rarity}]`, pu.x, pu.y+pu.r+30);
+    if (pu.rarity==='anomalous'){
+      ctx.fillStyle='#ff9de2'; ctx.font='bold 12px monospace';
+      ctx.fillText('☠ do not let it breach', pu.x, pu.y-pu.r-30);
+    }
+  }
+}
 function render(){
   if (RV.open){ drawReplay(); return; }
   const th = currentTheme();
@@ -2319,13 +3126,17 @@ function render(){
   // zero-day slot
   const zd = G.zeroDay;
   if (zd.active>0){
-    const sx = zd.x*W;
-    ctx.strokeStyle = '#ffd24d'; ctx.lineWidth = 3; ctx.setLineDash([8,6]);
-    ctx.strokeRect(sx-44, H-58, 88, 40); ctx.setLineDash([]);
-    ctx.fillStyle = '#ffd24d'; ctx.font = 'bold 15px monospace'; ctx.textAlign='center';
-    ctx.fillText(`0day ×${zd.meter} ${Math.ceil(zd.active)}s`, sx, H-32);
+    // both slots drawn (slot 2 past 8:00 was functional but invisible)
+    for (const [i,slotX] of [zd.x, zd.x2].entries()){
+      if (slotX==null) continue;
+      const sx = slotX*W, half = 44 + Math.min(26,G.t/30);
+      ctx.strokeStyle = '#ffd24d'; ctx.lineWidth = 3; ctx.setLineDash(i?[3,5]:[8,6]);
+      ctx.strokeRect(sx-half, H-58, half*2, 40); ctx.setLineDash([]);
+      ctx.fillStyle = '#ffd24d'; ctx.font = 'bold 15px monospace'; ctx.textAlign='center';
+      ctx.fillText(`0day${i?'②':'①'} ×${zd.meter} ${Math.ceil(zd.active)}s`, sx, H-32);
+    }
   }
-  // firewall: sigil ward, thickness/plating/spikes/flames = defense visual delta
+  // firewall: sigil ward // visual-site: firewall-cues, thickness/plating/spikes/flames = defense visual delta
   const fwHit = (G.fwFlash||0) > 0;
   const fy = firewallY() + (fwHit && settings.shake && !settings.reduced
     ? Math.sin(G.t*90)*2.5*(G.fwFlash/0.28) : 0);
@@ -2358,17 +3169,22 @@ function render(){
       ctx.moveTo(x,y); for(let j=0;j<5;j++){ x+=rand(-14,14); y+=44; ctx.lineTo(x,y); } ctx.stroke(); }
   }
   renderPassiveVisuals(fy, pts);
+  renderSetVisuals(fy, pts);
+  renderFreezeField();
+  renderPegs();
+  renderPowerups();
+  renderCurseCues();
   // glyph runes
   for (const gl of G.glyphs){
     drawShape('hexagon', gl.x, gl.y, gl.r, '#16202f', '#ffd24d');
     ctx.fillStyle = '#ffd24d'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
     ctx.fillText(gl.glyph, gl.x, gl.y+6);
   }
-  // aoe pool zones: disc + glyphs. outer ring = TRUE radius (solid, always);
+  // aoe pool zones: // visual-site: pool-zones disc + glyphs. outer ring = TRUE radius (solid, always);
   // inner dashed ring shrinks with remaining life (time, not radius).
   for (const z of (G.zones||[])){
     const zc = elColor(z.element), frac = clamp(z.life/(z.max||z.life),0,1);
-    ctx.globalAlpha = 0.16+0.16*frac; ctx.fillStyle = zc;
+    ctx.globalAlpha = 0.26+0.20*frac; ctx.fillStyle = zc;
     ctx.beginPath(); ctx.arc(z.x,z.y,z.r,0,7); ctx.fill(); ctx.globalAlpha=1;
     ctx.strokeStyle = zc; ctx.lineWidth=3;
     ctx.beginPath(); ctx.arc(z.x,z.y,z.r,0,7); ctx.stroke();
@@ -2379,25 +3195,98 @@ function render(){
       ctx.fillText(ELEMENTS[z.element].glyph, z.x+Math.cos(a)*z.r*0.72, z.y+Math.sin(a)*z.r*0.72+5); }
     ctx.fillText(ELEMENTS[z.element].glyph, z.x, z.y+5);
   }
-  // enemies: shape by base type, badge glyph by affinity, affix glyphs above
+  // enemies: shape by base type, badge glyph by affinity, affix glyphs above // visual-site: enemy-cues
+  const wildfireOn = pairSynergyActive().some(x=>x.id==='wildfire');
+  const permafrostOn = G.picks.some(x=>x.id==='permafrost');
   for (const en of G.enemies){
+    // affix effect cues at true radius (banner/warded) + shape cues
+    if (en.affixes.some(a=>a.bannerAura)){
+      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2.5; ctx.setLineDash([9,7]);
+      ctx.beginPath(); ctx.arc(en.x,en.y,110,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#ffd24d'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
+      ctx.fillText('⚑ speed aura', en.x, en.y-116);
+    }
+    if (en.affixes.some(a=>a.warded)){
+      ctx.strokeStyle='#e6eefc'; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+9,0,7); ctx.stroke();
+      ctx.setLineDash([4,4]); ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+14,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#e6eefc'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
+      ctx.fillText('⛨', en.x, en.y-en.r-20);
+    }
+    if (en.affixes.some(a=>a.speedMul)){ // swift: speed lines trailing below
+      ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=2.5;
+      for (let i=-1;i<=1;i++){ ctx.beginPath();
+        ctx.moveTo(en.x+i*8, en.y+en.r+4); ctx.lineTo(en.x+i*8, en.y+en.r+18); ctx.stroke(); }
+      ctx.fillStyle='#d7e3f4'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
+      ctx.fillText('»', en.x+en.r+8, en.y+5);
+    }
+    if (en.affixes.some(a=>a.thorn)){ // thorned spikes
+      ctx.fillStyle='#ffd24d';
+      for (let i=0;i<8;i++){ const a=i*Math.PI/4;
+        ctx.beginPath();
+        ctx.moveTo(en.x+Math.cos(a)*(en.r+2), en.y+Math.sin(a)*(en.r+2));
+        ctx.lineTo(en.x+Math.cos(a)*(en.r+11), en.y+Math.sin(a)*(en.r+11));
+        ctx.lineTo(en.x+Math.cos(a+0.35)*(en.r+2), en.y+Math.sin(a+0.35)*(en.r+2));
+        ctx.fill(); }
+    }
+    if (en.affixes.some(a=>a.regen) && en.hp<en.maxHp){
+      ctx.strokeStyle='#9fe8c1'; ctx.lineWidth=2.5; ctx.setLineDash([6,5]);
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+7,settings.reduced?0:G.t*2,settings.reduced?7:G.t*2+7);
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#9fe8c1'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
+      ctx.fillText('↻', en.x-en.r-8, en.y+5);
+    }
+    if (en.affixes.some(a=>a.vampHeal)){
+      ctx.strokeStyle='#ff7ad9'; ctx.lineWidth=2.5; ctx.setLineDash([3,6]);
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+7,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#ff7ad9'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
+      ctx.fillText('♥', en.x+en.r+9, en.y-en.r);
+    }
+    if (en.boss){ // distinct boss identity // visual-site: boss-cues: shape from data + rings + glyph
+      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3.5;
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+10,0,7); ctx.stroke();
+      ctx.setLineDash([10,7]); ctx.lineWidth=2.5;
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+18,settings.reduced?0:G.t*0.8,settings.reduced?7:G.t*0.8+7);
+      ctx.stroke(); ctx.setLineDash([]);
+      if (en.mega){ ctx.setLineDash([3,6]);
+        ctx.beginPath(); ctx.arc(en.x,en.y,en.r+27,0,7); ctx.stroke(); ctx.setLineDash([]); }
+      if (en.def.id==='memleak' && en.hp<en.maxHp){ // regen cue: ↻ + heal ticks
+        ctx.fillStyle='#9fe8c1'; ctx.font='bold 17px monospace'; ctx.textAlign='center';
+        ctx.fillText('↻ regenerating', en.x, en.y-en.r-44);
+      }
+      if (en.def.id==='kernelpanic'){ ctx.fillStyle='#ffd24d'; ctx.font='bold 16px monospace';
+        ctx.textAlign='center'; ctx.fillText('⇓⊘', en.x, en.y-en.r-44); }
+    }
     const col = elColor(en.affinity);
     drawShape(en.def.shape, en.x, en.y, en.r, en.flash>0?'#ffffff':'#1b2739', col);
     ctx.fillStyle = col; ctx.font = `bold ${Math.max(12,en.r)}px monospace`; ctx.textAlign='center';
     ctx.fillText(ELEMENTS[en.affinity].glyph, en.x, en.y+en.r*0.4);
-    if (en.family && FAMILIES[en.family]){ ctx.font='10px monospace'; ctx.fillStyle='#8494ab';
+    if (en.family && FAMILIES[en.family]){ ctx.font='bold 12px monospace'; ctx.fillStyle='#aebdd2';
       ctx.fillText(FAMILIES[en.family].glyph, en.x+en.r*0.8, en.y-en.r*0.6); }
-    if (en.affixes.length){ ctx.fillStyle='#ffd24d'; ctx.font='12px monospace';
+    if (en.affixes.length){ ctx.fillStyle='#ffd24d'; ctx.font='bold 14px monospace';
       ctx.fillText(en.affixes.map(a=>a.glyph).join(''), en.x, en.y-en.r-14); }
     if (en.curseStacks){ ctx.fillStyle=elColor('dark'); ctx.font='bold 12px monospace'; ctx.textAlign='center';
       ctx.fillText(`☾×${en.curseStacks}`, en.x, en.y-en.r-14-(en.affixes.length?13:0)); }
-    if (en.burn>0) drawShape('triangle', en.x-en.r, en.y-en.r, 6, elColor('fire'));
+    if (en.burn>0) drawShape('triangle', en.x-en.r, en.y-en.r, 9, elColor('fire'));
     if (en.chill>0){ ctx.fillStyle=elColor('frost'); ctx.font='13px monospace'; ctx.textAlign='center';
       ctx.fillText(en.frozen>0?'❄❄':'❄', en.x+en.r, en.y-en.r); }
     if (en.frozen>0){ ctx.strokeStyle=elColor('frost'); ctx.lineWidth=2; ctx.setLineDash([2,3]);
       ctx.strokeRect(en.x-en.r-3, en.y-en.r-3, (en.r+3)*2, (en.r+3)*2); ctx.setLineDash([]); }
-    if (en.venom>0) drawShape('droplet', en.x+en.r, en.y-en.r, 6, elColor('poison'));
-    if (en.slow>0){ ctx.strokeStyle=elColor('wood'); ctx.lineWidth=2;
+    if (en.venom>0) drawShape('droplet', en.x+en.r, en.y-en.r, 9, elColor('poison'));
+    if (wildfireOn && en.burn>0 && en.slow>0){ // wildfire: roots catch fire
+      ctx.fillStyle=elColor('fire'); ctx.font='bold 14px monospace'; ctx.textAlign='center';
+      ctx.fillText('木🜂 wildfire', en.x, en.y+en.r+24);
+    }
+    if (permafrostOn && en.chill>0){ // ice cracks across chilled enemy
+      ctx.strokeStyle=elColor('frost'); ctx.lineWidth=2;
+      ctx.beginPath();
+      ctx.moveTo(en.x-en.r,en.y-en.r*0.4); ctx.lineTo(en.x-en.r*0.2,en.y);
+      ctx.lineTo(en.x+en.r*0.3,en.y-en.r*0.5); ctx.lineTo(en.x+en.r,en.y+en.r*0.2);
+      ctx.moveTo(en.x-en.r*0.2,en.y); ctx.lineTo(en.x,en.y+en.r);
+      ctx.stroke();
+    }
+    if (en.slow>0){ ctx.strokeStyle=elColor('wood'); ctx.lineWidth=2.5;
       ctx.beginPath(); ctx.moveTo(en.x-en.r,en.y+en.r); ctx.lineTo(en.x,en.y+en.r+10);
       ctx.lineTo(en.x+en.r,en.y+en.r); ctx.stroke(); }
     if (en.armor>0){ ctx.strokeStyle='#cfd8e6'; ctx.setLineDash([4,4]);
@@ -2433,7 +3322,7 @@ function render(){
       ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7);
       ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.95:0.68;
       ctx.lineWidth = pulsing?3.5:2; ctx.setLineDash([7,5]); ctx.stroke(); ctx.setLineDash([]);
-      ctx.globalAlpha = pulsing?0.22:0.12; ctx.fillStyle = fc;
+      ctx.globalAlpha = pulsing?0.30:0.20; ctx.fillStyle = fc;
       ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
       const n = 6, rot = settings.reduced ? 0 : G.t*1.6;
       for (let i=0;i<n;i++){
@@ -2442,16 +3331,16 @@ function render(){
       }
     }
   }
-  // balls: shape+color by element, trail by behavior
+  // balls: shape+color by element, trail by behavior // visual-site: orb-shape
   for (const b of G.balls){
     const el = b.def.tags.element, col = elColor(el);
-    if (b.trail.length>1){ ctx.strokeStyle=col; ctx.globalAlpha=0.4; ctx.lineWidth=2;
+    if (b.trail.length>1){ ctx.strokeStyle=col; ctx.globalAlpha=0.65; ctx.lineWidth=2.5;
       ctx.beginPath(); b.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.stroke(); ctx.globalAlpha=1; }
     ctx.globalAlpha = b.ghost?0.55:1;
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
     if (b.def.aoe?.mode==='aura'){ const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
       const ac=elColor(b.def.aoe.element);
-      ctx.globalAlpha=0.13; ctx.fillStyle=ac;
+      ctx.globalAlpha=0.22; ctx.fillStyle=ac;
       ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.fill(); ctx.globalAlpha=1;
       ctx.strokeStyle=ac; ctx.lineWidth=2.5; ctx.setLineDash([7,5]);
       ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.stroke(); ctx.setLineDash([]);
@@ -2459,8 +3348,24 @@ function render(){
       for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*1.4);
         ctx.fillText(ELEMENTS[b.def.aoe.element].glyph, b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar+5); } }
     if (b.def.magnet){ const mr=b.def.magnet*(b.lvl>=2?1.4:1);
-      ctx.strokeStyle=elColor('metal'); ctx.lineWidth=1.5; ctx.setLineDash([3,6]);
-      ctx.beginPath(); ctx.arc(b.x,b.y,mr,0,7); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.strokeStyle=elColor('metal'); ctx.lineWidth=2.5; ctx.setLineDash([3,6]);
+      ctx.beginPath(); ctx.arc(b.x,b.y,mr,0,7); ctx.stroke(); ctx.setLineDash([]);
+      // drag lines to enemies actually being pulled (cap 8)
+      ctx.lineWidth=2; ctx.setLineDash([4,4]); let drawn=0;
+      for (const en of G.enemies){
+        if (en.dead || drawn>=8) continue;
+        if (Math.hypot(en.x-b.x,en.y-b.y)>mr) continue;
+        ctx.beginPath(); ctx.moveTo(b.x,b.y); ctx.lineTo(en.x,en.y); ctx.stroke(); drawn++;
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle=elColor('metal'); ctx.font='bold 13px monospace'; ctx.textAlign='center';
+      ctx.fillText('金 magnet', b.x, b.y-mr-6); }
+    if (b.def.id==='umbra'){ // curse-on-touch radius readable (aoe radius 0 in data)
+      ctx.strokeStyle=elColor('dark'); ctx.lineWidth=2.5; ctx.setLineDash([6,5]);
+      ctx.beginPath(); ctx.arc(b.x,b.y,b.r+13,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle=elColor('dark'); ctx.font='bold 13px monospace'; ctx.textAlign='center';
+      for (let i=0;i<4;i++){ const a=i*Math.PI/2+(settings.reduced?0:G.t*2);
+        ctx.fillText('☾', b.x+Math.cos(a)*(b.r+13), b.y+Math.sin(a)*(b.r+13)+5); } }
     if (el==='chaos'){ ctx.fillStyle=elColor(b.rolled||'chaos'); ctx.font='bold 14px monospace'; ctx.textAlign='center';
       ctx.fillText(ELEMENTS[b.rolled||'chaos'].glyph, b.x, b.y-b.r-5); }
     if (S.searing && el!=='fire') // fire type marker on converted orbs
@@ -2471,9 +3376,18 @@ function render(){
   }
   // particles / tethers
   for (const p of G.particles){
-    if (p.kind==='tether'){ ctx.strokeStyle=elColor('poison'); ctx.globalAlpha=p.life/p.max;
-      ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(p.x, firewallY()); ctx.stroke(); ctx.globalAlpha=1; }
-    else if (p.kind==='arc'){ ctx.strokeStyle=elColor('lightning'); ctx.lineWidth=2.5; ctx.globalAlpha=p.life/p.max;
+    if (p.kind==='tether'){ // visual-site: tether // drain/heal thread to the LAUNCHER, glyph head, never motion-gated
+      const tel = p.element||'poison';
+      ctx.strokeStyle=elColor(tel); ctx.lineWidth=2.5; ctx.globalAlpha=clamp(p.life/p.max,0,1);
+      ctx.setLineDash([6,4]);
+      ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(G.launcherX*W, launcherY()); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle=elColor(tel); ctx.font='bold 14px monospace'; ctx.textAlign='center';
+      ctx.fillText(ELEMENTS[tel].glyph, (p.x+G.launcherX*W)/2, (p.y+launcherY())/2);
+      ctx.globalAlpha=1; }
+    else if (p.kind==='arc'){ ctx.strokeStyle=elColor(p.element||'lightning');
+      ctx.lineWidth = G.picks.some(x=>x.id==='static') ? 4.5 : 3.5;
+      ctx.globalAlpha=clamp(p.life/p.max,0,1);
       ctx.beginPath(); ctx.moveTo(p.x,p.y);
       ctx.lineTo((p.x+p.tx)/2+rand(-9,9), (p.y+p.ty)/2+rand(-9,9)); ctx.lineTo(p.tx,p.ty);
       ctx.stroke(); ctx.globalAlpha=1; }
@@ -2561,6 +3475,8 @@ function render(){
     ctx.fillStyle='#8494ab'; ctx.textAlign='center';
     ctx.fillText(label, gx, gy);
   }
+  renderLauncherCues(lx, ly, pts);
+  renderComboPower(lx, ly);
   if (S.stillness && G.stillTime>0.3){
     ctx.strokeStyle=elColor('wood'); ctx.lineWidth=3;
     for (let i=-1;i<=1;i++){ ctx.beginPath(); ctx.moveTo(lx+i*14,ly+20);
@@ -2823,7 +3739,7 @@ function startDaily(){
 }
 const HINTS = [
   'drag anywhere — the launcher mirrors you. it fires itself.',
-  'orbs bounce off the horde. there are no pegs. the horde is the pegs.',
+  'orbs bounce off the horde. the horde is the pegs — except when a peg lattice flies in.',
   'level up: pick 1 of 3. tags are the build.',
   'the firewall is your hp. armor eats hits first.',
   'tap to skip hints',
@@ -3084,4 +4000,6 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   update, render, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
   settings:()=>settings, applySettings, endRun, store, startDaily, dailySeed, renderCodex, sfx,
   replay:()=>RP, replayExportData, replaySnapshot, replayCapture, openReplay, closeReplay, replayViewer:()=>RV, drawReplay,
-  sessionLog:()=>SL, sessionLogData, sessionLogText, slog, downloadDebugBundle };
+  sessionLog:()=>SL, sessionLogData, sessionLogText, slog, downloadDebugBundle,
+  visualCoverage:VISUAL_COVERAGE, pegPatternPoints, pegEventTick, rebuildStats, damageEnemy,
+  powerups:POWERUPS, powerActive, comboKill };

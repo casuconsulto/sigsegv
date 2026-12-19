@@ -845,20 +845,20 @@ const ELITE_NAMES = ['rootkit','null pointer','fork bomb','pop-up imp','captcha 
 
 // phase boss (v1: one, bespoke mechanic): captcha golem — invulnerable except
 // during vulnerability windows opened by hitting its orbiting glyph runes.
-const BOSS = { id:'captcha', name:'captcha golem', at:140, hp:900, speed:11, radius:44, dmg:16, xp:40,
+const BOSS = { id:'captcha', name:'captcha golem', at:140, hp:900, speed:11, radius:44, dmg:16, xp:40, shape:'hexagon', glyph:'⬡', visual:'big hexagon golem, glyph runes orbit',
   mechanic:'shielded: hit the orbiting glyph runes to open a vulnerability window' };
 // phase bosses at intervals, bespoke mechanics; mega-boss ~25min designed to
 // end the run, beatable by a smart build; killing it records universe-collapse
 // unlock in codex (new game+ pinball stays backlog).
 const BOSSES = [
   BOSS,
-  { id:'forkbomb', name:'fork bomb', at:300, hp:2600, speed:10, radius:42, dmg:20, xp:70,
+  { id:'forkbomb', name:'fork bomb', at:300, hp:2600, speed:10, radius:42, dmg:20, xp:70, shape:'star', glyph:'⑂', visual:'star body, ⑂ fork cue + ring at each spawn',
     mechanic:'spawner: forks shamblers as it climbs; kill the children or drown' },
-  { id:'kernelpanic', name:'kernel panic', at:480, hp:5200, speed:10, radius:46, dmg:26, xp:110,
+  { id:'kernelpanic', name:'kernel panic', at:480, hp:5200, speed:10, radius:46, dmg:26, xp:110, shape:'diamond', glyph:'∅', visual:'diamond body, ⇓⊘ anti-stall rings',
     mechanic:'anti-stall incarnate: impacts pierce armor and suppress repair' },
-  { id:'memleak', name:'memory leak', at:660, hp:9000, speed:9, radius:48, dmg:30, xp:160,
+  { id:'memleak', name:'memory leak', at:660, hp:9000, speed:9, radius:48, dmg:30, xp:160, shape:'droplet', glyph:'↻', visual:'droplet body grows, ↻ regen ring + heal ticks',
     mechanic:'regenerates and grows; burst it or it out-heals you' },
-  { id:'segfaultprime', name:'segfault prime', at:1500, hp:42000, speed:8, radius:56, dmg:60, xp:500, mega:true,
+  { id:'segfaultprime', name:'segfault prime', at:1500, hp:42000, speed:8, radius:56, dmg:60, xp:500, mega:true, shape:'ring', glyph:'☠', visual:'ring body, triple dashed rings, ☠ core',
     mechanic:'mega-boss: designed to end the run. kill it and the universe collapses.' },
 ];
 
