@@ -471,6 +471,7 @@ const ANOMALOUS = [
       { id:'c-xp',    text:'curse: -25% xp gain', apply:s=>{ s.xpMul*=0.75; } },
       { id:'c-speed', text:'curse: horde moves 15% faster', apply:s=>{ s.hordeSpeedMul*=1.15; } },
       { id:'c-offline', text:'curse: a random orb goes offline for 5s every 30s', apply:s=>{ s.orbOffline=true; } },
+      { id:'c-misaligned', text:'curse: misaligned barrel — shots deviate ±12° off center', apply:s=>{ s.aimDeviationDeg+=12; } },
     ],
     levels:['damage ×2.2 (and the curses below)','damage ×1.5, cooldowns -15%',
       'execute: enemies under 20% hp take +80%','damage ×1.6, orbs +1 hit, 10% bigger',
@@ -488,11 +489,12 @@ const CURSED = [
     tags:{ element:'poison', scaling:'damage', trigger:'periodic' }, maxLevel:5,
     negatives: lvl => [
       `-${8*lvl}% damage`, `-${6*lvl}% xp gain`, `horde +${4*lvl}% speed`,
+      `shots deviate ±${3*lvl}° off center`,
     ],
     desc:'it compiles. nobody knows why. nobody touches it.',
-    visual:'cracks spread across the field edges; palette shifts sickly',
+    visual:'cracks spread across the field edges; palette shifts sickly; launcher wobbles off center',
     // visible price, applied per level taken (incremental):
-    apply:(s,g,lvl)=>{ s.dmgMul*=0.92; s.xpMul*=0.94; s.hordeSpeedMul*=1.04; },
+    apply:(s,g,lvl)=>{ s.dmgMul*=0.92; s.xpMul*=0.94; s.hordeSpeedMul*=1.04; s.aimDeviationDeg+=3; },
     // secret payoff: compounding, overtakes the price by level 3, insane by 5.
     // recorded in codex as observed after the run, never shown on the card.
     secret: lvl => ({ dmgMul: Math.pow(1.35, lvl), cdMul: Math.pow(0.94, lvl),

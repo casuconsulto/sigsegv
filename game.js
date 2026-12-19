@@ -55,7 +55,8 @@ function baseStats(){
     impactMul:1, fwRegen:0, offerBonus:0, pityRate:1, zeroDayBonus:0, pityFeedsZeroDay:false,
     canopySurge:false, canopyBlockExplode:false, gcEliteArmor:0, gcOverflow:false, gcReroll:false,
     pactRepair:0, prismSplash:false,
-    noRepair:false, hordeSpeedMul:1, orbOffline:false, ducks:0, armorRegen:0 };
+    noRepair:false, hordeSpeedMul:1, orbOffline:false, ducks:0, armorRegen:0,
+    aimDeviationDeg:0 }; // curse-only: baseline shots go straight down (oz)
 }
 function newRun(resume){
   G = {
@@ -382,8 +383,10 @@ function fireOrb(def, fromX, fromY, ghost, opts={}){
   const count = opts.count || mods.count;
   const sp = def.speed * tuning.orbSpeed * mods.speedMul * S.orbSpeedMul;
   for (let i=0;i<count;i++){
-    const spread = count>1 ? (i-(count-1)/2)*0.14 : 0;
-    const ang = rand(-0.16, 0.16) + clamp(G.launcherVX*0.0006,-0.3,0.3) + spread;
+    // oz ruling: balls shoot straight down. steering moves the launcher,
+    // never the angle; multi-shots fly parallel (x-offset only). off-center
+    // variability exists only as a curse (aimDeviationDeg, ± uniform).
+    const ang = S.aimDeviationDeg ? rand(-S.aimDeviationDeg, S.aimDeviationDeg)*Math.PI/180 : 0;
     G.balls.push({
       def, lvl, mods, x:fromX+(count>1?(i-(count-1)/2)*16:0), y:fromY,
       vx:Math.sin(ang)*sp, vy:Math.cos(ang)*sp,
@@ -1489,8 +1492,29 @@ function render(){
   for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*0.4);
     ctx.fillStyle=elColor('void'); ctx.font='11px monospace'; ctx.textAlign='center';
     ctx.fillText('∅', lx+Math.cos(a)*38, ly+Math.sin(a)*38+4); }
-  drawShape('triangle', lx, ly+8, 16, '#d7e3f4', elColor('fire'));
-  ctx.fillStyle='#0a0e14'; ctx.font='bold 13px monospace'; ctx.fillText('▼', lx, ly+14);
+  // misaligned-barrel curse: deviation cone + wobbling barrel + ±N° label,
+  // so off-center fire is readable before it happens (not color/motion alone;
+  // reduced motion keeps cone+label, drops the wobble)
+  const devDeg = S.aimDeviationDeg || 0;
+  if (devDeg > 0){
+    const dev = devDeg*Math.PI/180, coneLen = 96;
+    ctx.strokeStyle='rgba(255,122,89,0.8)'; ctx.lineWidth=2; ctx.setLineDash([6,5]);
+    for (const sgn of [-1,1]){
+      ctx.beginPath(); ctx.moveTo(lx, ly+16);
+      ctx.lineTo(lx + Math.sin(sgn*dev)*coneLen, ly+16 + Math.cos(sgn*dev)*coneLen); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    const wob = settings.reduced ? 0 : Math.sin(G.t*7)*dev*0.8;
+    ctx.save(); ctx.translate(lx, ly+8); ctx.rotate(wob);
+    drawShape('triangle', 0, 0, 16, '#d7e3f4', elColor('fire'));
+    ctx.fillStyle='#0a0e14'; ctx.font='bold 13px monospace'; ctx.textAlign='center';
+    ctx.fillText('▼', 0, 6); ctx.restore();
+    ctx.fillStyle='#ff7a59'; ctx.font='bold 12px monospace'; ctx.textAlign='center';
+    ctx.fillText(`±${Math.round(devDeg)}°`, lx, ly+44);
+  } else {
+    drawShape('triangle', lx, ly+8, 16, '#d7e3f4', elColor('fire'));
+    ctx.fillStyle='#0a0e14'; ctx.font='bold 13px monospace'; ctx.fillText('▼', lx, ly+14);
+  }
   const glyphs = [];
   if (G.picks.some(p=>p.id==='sudo')) glyphs.push('#');
   if (S.luck>0) glyphs.push('✦'.repeat(Math.min(3,Math.ceil(S.luck/3))));
