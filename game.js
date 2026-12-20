@@ -200,7 +200,7 @@ function baseStats(){
     crowdScale:0, crowdCap:0, crowdSize:false,
     attuneStatus:0, attuneDmg:0, attuneSecond:false,
     loadedDice:false, diceReroll:false, diceDmg:0, diceRepair:false, diceLuckPer:0,
-    magnetRadius:0, collectRadius:46, gcSweepPct:0, gcSweepPeriod:0, gcValueMul:1 };
+    magnetRadius:0, magnetPull:1, collectRadius:46, gcSweepPct:0, gcSweepPeriod:0, gcValueMul:1 };
 }
 function newRun(resume){
   G = {
@@ -307,6 +307,15 @@ function replaySnapshot(){
     zones:(G.zones||[]).slice(0,32).map(z=>[r3(z.x/W), r3(z.y/H), r3(z.r/W), z.element]),
     pegs:(G.pegEvent?.pegs||[]).filter(pg=>!pg.dead).slice(0,64).map(pg=>[r3(pg.x/W),r3(pg.y/H),pg.solid?1:0,pg.charge||0]),
     combo:G.combo||0,
+    // xp economy in ghost frames (round 28): totals + ground orbs +
+    // flyers, so the fallback viewer shows what was on the field.
+    // old exports lack these keys; drawReplay labels that honestly.
+    xp:r3(G.xp||0), xpNext:G.xpNext||0,
+    xpOrbs:(G.xpOrbs||[]).filter(o=>!o.dead).slice(0,60).map(o=>[
+      r3(o.x/W), r3(o.y/H), r3(o.r/W), r3(o.value), o.tier||0, o.big?1:0,
+      r3(clamp((o.life-o.age)/Math.max(1,o.life),0,1))]),
+    xpFlyers:(G.xpFlyers||[]).slice(0,60).map(f=>[
+      r3(f.x/W), r3(f.y/H), r3(f.value), r3(clamp(f.t/Math.max(0.01,f.dur),0,1))]),
     shrapnel:(G.shrapnel||[]).filter(sh=>sh.t>=0).slice(0,24).map(sh=>[r3(sh.x/W),r3(sh.y/H),sh.main?1:0,Math.round(sh.dmg||0)]),
     powerups:(G.powerups||[]).slice(0,8).map(pu=>[r3(pu.x/W),r3(pu.y/H),pu.type,pu.rarity,r3(pu.shieldHp/Math.max(1,pu.maxShield))]),
   });
@@ -344,7 +353,9 @@ function replayExportData(){
       picks:G.picks.map(p=>({ id:p.id, lvl:p.lvl, curses:p.curses||[] })),
       sets:Object.keys(G.setsActive||{}) } : null,
     legend:{ enemy:'[x,y,r,hpFrac,shape,affinity,affixGlyphs,elite] normalized coords',
-      ball:'[x,y,r,element]', zone:'[x,y,r,element]' },
+      ball:'[x,y,r,element]', zone:'[x,y,r,element]',
+      xpOrb:'[x,y,r,value,tier,big,lifeFrac]', xpFlyer:'[x,y,lockedValue,flightFrac]',
+      xp:'frame xp/xpNext totals (absent in pre-round-28 exports)' },
     inputs:RP.inputs, events:RP.events, frames,
     launcher:RP.launcher, checkpoints:thinCheckpoints(RP.checkpoints),
   };
@@ -383,7 +394,7 @@ function snapshotState(){
     offers:(currentOffers||[]).map(o=> o.ultimate
       ? { ultimate:o.ultimate.id }
       : o.fusion ? { fusion:o.fusion.parents, recipe:o.fusion.recipeId||null }
-      : { id:o.def.id, curses:(o.curses||[]).map(c=>c.id) }),
+      : { id:o.def.id, curses:(o.curses||[]).map(c=>c.id), borne:!!o.cursesBorne }),
     ending: ending ? { ult:ending.ult.id, t:ending.t, seed:ending.seed } : null };
 }
 function restoreSnapshot(snap){
@@ -400,7 +411,7 @@ function restoreSnapshot(snap){
   G.currentOffers = (snap.offers||[]).map(o=> o.ultimate
     ? { ultimate:ULTIMATES.find(u=>u.id===o.ultimate) }
     : o.fusion ? fusionOffer(o.fusion[0], o.fusion[1], o.recipe)
-    : { def:findDef(o.id),
+    : { def:findDef(o.id), cursesBorne:!!o.borne,
         curses:(o.curses||[]).map(cid=>(findDef(o.id)?.cursePool||[]).find(c=>c.id===cid)).filter(Boolean) });
   G.ending = snap.ending ? { ult:ULTIMATES.find(u=>u.id===snap.ending.ult),
     t:snap.ending.t, seed:snap.ending.seed } : null;
@@ -411,11 +422,17 @@ function restoreSnapshot(snap){
 }
 function stateHash(g){
   if (!g) return null;
+  // xp economy included (round 28): totals, ground orbs, flyers, gc
+  // sweep position — a resim that diverges on xp now diverges in hash
   const parts = [g.step, r3(g.t), g.level, g.kills, Math.round(g.fw*10), Math.floor(g.armor),
     g.rngState, JSON.stringify(g.orbsOwned),
     g.picks.map(p=>p.id+p.lvl).join(','),
     (g.enemies||[]).filter(e=>!e.dead).map(e=>`${Math.round(e.x)},${Math.round(e.y)},${Math.round(e.hp)}`).join(';'),
-    (g.balls||[]).map(b=>`${Math.round(b.x)},${Math.round(b.y)}`).join(';')];
+    (g.balls||[]).map(b=>`${Math.round(b.x)},${Math.round(b.y)}`).join(';'),
+    `xp${r3(g.xp||0)}/${g.xpNext||0}`,
+    (g.xpOrbs||[]).filter(o=>!o.dead).map(o=>`${Math.round(o.x)},${Math.round(o.y)},${r3(o.value)},${o.tier||0},${o.big?1:0},${r3(o.age||0)}`).join(';'),
+    (g.xpFlyers||[]).map(f=>`${Math.round(f.x)},${Math.round(f.y)},${r3(f.value)},${r3(f.t||0)}`).join(';'),
+    `gc${Math.round(g.gcSweepX??-1)}`];
   let h = 2166136261;
   const str = parts.join('|');
   for (let i=0;i<str.length;i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
@@ -697,6 +714,33 @@ function drawReplay(){
   }
   for (const b of fr.balls)
     drawShape(ELEMENTS[b[3]]?.shape||'circle', b[0]*W, b[1]*H, Math.max(2.5,b[2]*W), elColor(b[3]), '#0a0e14');
+  // xp orbs above enemies+balls, same diamond/✦/pips as live (round 28);
+  // absent in old exports — guarded, header labels the gap
+  for (const o of (fr.xpOrbs||[])){
+    const x=o[0]*W, y=o[1]*H, r=Math.max(5,o[2]*W);
+    ctx.save(); ctx.translate(x,y); ctx.rotate(Math.PI/4);
+    ctx.fillStyle='rgba(5,16,9,0.88)';
+    ctx.beginPath(); ctx.rect(-r*0.86,-r*0.86,r*1.72,r*1.72); ctx.fill();
+    ctx.fillStyle=o[5]?'#ffd24d':'#b8f7c9'; ctx.strokeStyle='#0c2b18'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.rect(-r*0.72,-r*0.72,r*1.44,r*1.44); ctx.fill(); ctx.stroke();
+    ctx.rotate(-Math.PI/4);
+    ctx.fillStyle='#0c2b18'; ctx.font=`bold ${Math.round(r+3)}px monospace`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('✦',0,1); ctx.textBaseline='alphabetic';
+    if (o[4]>0){ ctx.font='bold 9px monospace';
+      const pips='▮'.repeat(Math.min(6,o[4]));
+      ctx.lineWidth=3; ctx.strokeStyle='rgba(5,16,9,0.9)'; ctx.strokeText(pips,0,r+11);
+      ctx.fillStyle='#ffd24d'; ctx.fillText(pips,0,r+11); }
+    if (o[5]){ ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2; ctx.setLineDash([4,4]);
+      ctx.beginPath(); ctx.arc(0,0,r+5,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.restore();
+  }
+  for (const f of (fr.xpFlyers||[])){
+    const k=clamp(f[3]||0,0,1), e=k*k;
+    const x=f[0]*W+(W/2-f[0]*W)*e, y=f[1]*H+(26-f[1]*H)*e;
+    ctx.fillStyle='#b8f7c9'; ctx.font='bold 13px monospace'; ctx.textAlign='center';
+    ctx.fillText('✦',x,y);
+  }
   const lx = fr.lx*W;
   ctx.strokeStyle = elColor('void'); ctx.lineWidth=2;
   ctx.beginPath(); ctx.arc(lx,ly,30,0,7); ctx.stroke();
@@ -709,7 +753,9 @@ function drawReplay(){
     ctx.fillText(`-${Math.round(ev.amount)} ${ev.glyph}`, W/2, fy-16);
   }
   ctx.fillStyle='#8494ab'; ctx.font='13px monospace'; ctx.textAlign='left';
-  ctx.fillText(`↺ ghost ${fmtTime(fr.t)} · lv ${fr.level} · kills ${fr.kills} · ⬡ ${fr.fw}/${fr.fwMax} · armor ${fr.armor}`, 10, 24);
+  ctx.fillText(`↺ ghost ${fmtTime(fr.t)} · lv ${fr.level} · kills ${fr.kills} · ⬡ ${fr.fw}/${fr.fwMax} · armor ${fr.armor}`
+    + (fr.xp!=null ? ` · ✦ xp ${Math.floor(fr.xp)}/${fr.xpNext} · orbs ${(fr.xpOrbs||[]).length}`
+                   : ' · ✦ xp unrecorded (old export)'), 10, 24);
 }
 
 
@@ -1140,11 +1186,28 @@ function rollOffers(n){
     }
     const def = avail.splice(idx,1)[0];
     const offer = { def };
-    if (def.cursePool){ // rolled per offer from themed pool, shown on card
-      const poolCopy = def.cursePool.slice(), curses = [];
-      for (let i=0;i<(def.curseCount||1) && poolCopy.length;i++)
-        curses.push(poolCopy.splice(Math.floor(rng()*poolCopy.length),1)[0]);
-      offer.curses = curses;
+    if (def.cursePool){
+      const owned = G.picks.find(p=>p.id===def.id);
+      if (owned){
+        // duplicate anomalous (round 28 audit): curses are the first-take
+        // price (lv1 text: "and the curses below"; later levels name no
+        // new price), so the card shows the curses already borne and
+        // says no new curse — never a fresh roll that won't be applied.
+        // the old fresh roll is still drawn and discarded so the rng
+        // stream (and pre-fix resim exports) stay aligned; it is simply
+        // never shown or applied.
+        const poolCopy = def.cursePool.slice();
+        for (let i=0;i<(def.curseCount||1) && poolCopy.length;i++)
+          poolCopy.splice(Math.floor(rng()*poolCopy.length),1);
+        offer.curses = (owned.curses||[])
+          .map(cid=>def.cursePool.find(c=>c.id===cid)).filter(Boolean);
+        offer.cursesBorne = true;
+      } else { // rolled per offer from themed pool, shown on card
+        const poolCopy = def.cursePool.slice(), curses = [];
+        for (let i=0;i<(def.curseCount||1) && poolCopy.length;i++)
+          curses.push(poolCopy.splice(Math.floor(rng()*poolCopy.length),1)[0]);
+        offer.curses = curses;
+      }
     }
     offers.push(offer);
   }
@@ -1563,10 +1626,19 @@ function killEnemy(en, element){
     sfx('bossdown');
   }
 }
-function gainXp(n){
-  G.xp += n * S.xpMul * tuning.xpRate
+// every xp multiplier in one place, evaluated at COLLECT time for xp
+// orbs (round 28 audit): the flyer carries the locked value, so combo
+// lapsing / a power-up expiring / gc level changing mid-flight cannot
+// change what lands. instant gains (peg break, meditation) evaluate
+// live, which is their collect moment.
+function xpMultiplierNow(source){
+  return S.xpMul * tuning.xpRate
     * ((G.combo||0)>=10 ? 1.25 : 1)
-    * (powerActive('xp') ? 1.5 : 1) * (powerActive('xp2') ? 2 : 1);
+    * (powerActive('xp') ? 1.5 : 1) * (powerActive('xp2') ? 2 : 1)
+    * (source==='gc' ? (S.gcValueMul||1) : 1);
+}
+function gainXp(n, opts={}){
+  G.xp += opts.locked ? n : n * xpMultiplierNow();
   while (G.xp >= G.xpNext){
     G.xp -= G.xpNext; G.level++; replayEvent('levelup', { level:G.level }); slog('levelup', { level:G.level, kills:G.kills });
     if (S.ascendDmg){
@@ -1620,8 +1692,12 @@ function dropXpOrb(en){
 }
 function collectXpOrb(orb, source){
   orb.dead = true;
-  const value = orb.value * (source==='gc' ? (S.gcValueMul||1) : 1);
-  G.xpFlyers.push({ x:orb.x, y:orb.y, value, t:0, dur:0.38, tier:orb.tier });
+  // lock the full multiplier stack now (gc swept value, xpMul, combo,
+  // xp power-ups, tuning rate): what you collect is what lands.
+  const mul = xpMultiplierNow(source);
+  const value = orb.value * mul;
+  G.xpFlyers.push({ x:orb.x, y:orb.y, value, t:0, dur:0.38, tier:orb.tier,
+    locked:true, mul:r3(mul), source });
   if (G.combo>0) G.comboTimer = Math.min(COMBO_WINDOW, (G.comboTimer||0)+0.12);
   slog('xp-collect', { value:r3(value), source, tier:orb.tier });
 }
@@ -1634,7 +1710,9 @@ function xpOrbTick(dt){
   // fly-to-bar: xp lands on arrival, bar feedback reads as a haul
   for (const f of G.xpFlyers){
     f.t += dt;
-    if (f.t>=f.dur && !f.done){ f.done=true; gainXp(f.value); }
+    // locked flyers land at their collect-time value; pre-round-28
+    // checkpoint flyers (no locked flag) keep the old arrival-time math
+    if (f.t>=f.dur && !f.done){ f.done=true; gainXp(f.value, { locked:!!f.locked }); }
   }
   G.xpFlyers = G.xpFlyers.filter(f=>!f.done);
   const ptr = G.pointer || {x:0.5,y:0.5,active:false};
@@ -1673,7 +1751,9 @@ function xpOrbTick(dt){
       const dx = px-orb.x, dy = py-orb.y, d = Math.hypot(dx,dy);
       if (d < (S.collectRadius||46) + orb.r){ collectXpOrb(orb, 'finger'); continue; }
       if (magR>0 && d < magR){
-        const pull = 560 * (1 - d/magR) + 160;
+        // attractor pull-speed stat (lv3 card promise, round 28): scales
+        // stream speed by level; magnet power-up alone pulls at ×1
+        const pull = (560 * (1 - d/magR) + 160) * (S.magnetPull||1);
         orb.x += dx/(d||1) * pull * dt;
         orb.y += dy/(d||1) * pull * dt;
       }
@@ -1681,17 +1761,25 @@ function xpOrbTick(dt){
   }
   G.xpOrbs = G.xpOrbs.filter(o=>!o.dead);
 }
+// drawn ABOVE enemies+balls (round 28 audit: dense horde occluded the
+// economy), below particles/texts so firewall attribution stays on top.
+// dark backing diamond + outline + ✦ glyph + tier pips: readable by
+// shape/count, nothing by color alone (protanomaly-safe).
 function renderXpOrbs(){ // visual-site: xp-orbs
   for (const orb of (G.xpOrbs||[])){
     const remain = orb.life - orb.age;
-    const blink = remain<3 && Math.floor(G.t*6)%2===0;
+    // expiry blink is motion: reduced motion gets no blink, a steady
+    // thicker shrinking ring + countdown pips instead (round 28)
+    const blink = !settings.reduced && remain<3 && Math.floor(G.t*6)%2===0;
     ctx.save();
     ctx.globalAlpha = blink ? 0.3 : 1;
     ctx.translate(orb.x, orb.y);
+    const r = orb.r;
     ctx.rotate(Math.PI/4); // diamond, not another circle
+    ctx.fillStyle = 'rgba(5,16,9,0.88)'; // backing: separates from horde bodies
+    ctx.beginPath(); ctx.rect(-r*0.86,-r*0.86,r*1.72,r*1.72); ctx.fill();
     ctx.fillStyle = orb.big ? '#ffd24d' : '#b8f7c9';
     ctx.strokeStyle = '#0c2b18'; ctx.lineWidth = 2;
-    const r = orb.r;
     ctx.beginPath(); ctx.rect(-r*0.72,-r*0.72,r*1.44,r*1.44); ctx.fill(); ctx.stroke();
     ctx.rotate(-Math.PI/4);
     ctx.fillStyle = '#0c2b18'; ctx.font = `bold ${Math.round(r+3)}px monospace`;
@@ -1699,13 +1787,23 @@ function renderXpOrbs(){ // visual-site: xp-orbs
     ctx.fillText('✦', 0, 1);
     ctx.textBaseline='alphabetic';
     // tier pips under merged orbs: value reads without color
-    if (orb.tier>0){ ctx.fillStyle='#ffd24d'; ctx.font='bold 9px monospace';
-      ctx.fillText('▮'.repeat(Math.min(6,orb.tier)), 0, r+11); }
+    if (orb.tier>0){ ctx.font='bold 9px monospace';
+      const pips = '▮'.repeat(Math.min(6,orb.tier));
+      ctx.lineWidth=3; ctx.strokeStyle='rgba(5,16,9,0.9)';
+      ctx.strokeText(pips, 0, r+11);
+      ctx.fillStyle='#ffd24d'; ctx.fillText(pips, 0, r+11); }
     if (orb.big){ ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2; ctx.setLineDash([4,4]);
       ctx.beginPath(); ctx.arc(0,0,r+5,0,7); ctx.stroke(); ctx.setLineDash([]); }
     // expiry ring shrinks in last 3s
-    if (remain<3){ ctx.strokeStyle='#ff7a59'; ctx.lineWidth=2;
-      ctx.beginPath(); ctx.arc(0,0,r+8,-Math.PI/2,-Math.PI/2+Math.PI*2*(remain/3)); ctx.stroke(); }
+    if (remain<3){ ctx.strokeStyle='#ff7a59'; ctx.lineWidth=settings.reduced?3.5:2;
+      ctx.beginPath(); ctx.arc(0,0,r+8,-Math.PI/2,-Math.PI/2+Math.PI*2*(remain/3)); ctx.stroke();
+      if (settings.reduced){ // steady countdown pips: 3→1, no blink
+        const left = clamp(Math.ceil(remain),1,3);
+        ctx.font='bold 10px monospace';
+        const pips = '▮'.repeat(left) + '▯'.repeat(3-left);
+        ctx.lineWidth=3; ctx.strokeStyle='rgba(5,16,9,0.9)';
+        ctx.strokeText(pips, 0, -r-11);
+        ctx.fillStyle='#ff7a59'; ctx.fillText(pips, 0, -r-11); } }
     ctx.restore();
   }
   // fly-to-bar stream
@@ -2269,14 +2367,19 @@ function saveRun(){
   if (RESIM || !G || G.ended) return;
   const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, popsFx, currentOffers, pegEvent, powerups, ...rest } = G;
   store.set('save', { ...rest,
+    // xp/dmg persisted (round 28): a resumed elite keeps its ×6 xp
+    // (and ×1.6 dmg) instead of silently reverting to base def values
     enemies: enemies.filter(e=>!e.boss).slice(0,80).map(e=>({ defId:e.def.id, affinity:e.affinity,
-      x:e.x, y:e.y, hp:e.hp, maxHp:e.maxHp, elite:e.elite, name:e.name })) });
+      x:e.x, y:e.y, hp:e.hp, maxHp:e.maxHp, elite:e.elite, name:e.name, xp:e.xp, dmg:e.dmg })) });
 }
 function loadSave(){
   const s = store.get('save', null); if (!s) return null;
   s.enemies = (s.enemies||[]).map(e=>{ const def=ENEMIES.find(d=>d.id===e.defId)||ENEMIES[0];
     return { def, affinity:e.affinity, x:e.x, y:e.y, hp:e.hp, maxHp:e.maxHp, r:def.radius*(e.elite?1.5:1),
-      speed:def.speed, dmg:def.dmg, xp:def.xp, affixes:[], burn:0,burnDps:0,venom:0,venomDps:0,
+      // old saves lack xp/dmg: re-derive the elite multipliers so a
+      // resumed elite from a pre-round-28 save still drops full xp
+      speed:def.speed, dmg:e.dmg ?? def.dmg*(e.elite?1.6:1), xp:e.xp ?? def.xp*(e.elite?6:1),
+      affixes:[], burn:0,burnDps:0,venom:0,venomDps:0,
       slow:0,slowPct:0,chew:0,elite:e.elite,name:e.name,armor:0,flash:0 }; });
   return s;
 }
@@ -4112,7 +4215,6 @@ function render(){
   renderFreezeField();
   renderPegs();
   renderPowerups();
-  renderXpOrbs();
   renderCurseCues();
   // glyph runes
   for (const gl of G.glyphs){
@@ -4337,6 +4439,10 @@ function render(){
       ctx.fillText('★', b.x, b.y-b.r-4); }
     ctx.globalAlpha=1;
   }
+  // xp orbs above enemies+balls, below particles/texts (round 28):
+  // the economy stays readable in a dense horde, firewall attribution
+  // text (G.texts, drawn last) still lands on top of everything
+  renderXpOrbs();
   // particles / tethers
   for (const p of G.particles){
     if (p.kind==='tether'){ // visual-site: tether // drain/heal thread to the LAUNCHER, glyph head, never motion-gated
@@ -4632,6 +4738,8 @@ function scalingNote(id){
     case 'harvest': return `now: ${G.kills % (S.harvestEvery||25)}/${S.harvestEvery||25} kills to next nova`;
     case 'loadeddice': return `now: sacrifice ×${G.sacrificeStacks||0} — the house is watching`;
     case 'meditation': return `now: still ${G.stillTime.toFixed(1)}s${G.stillTime*S.meditateRate>=2?' — meditating':''}`;
+    case 'attractor': return `now: magnet radius ${Math.round(S.magnetRadius)}px · pull ×${(S.magnetPull||1).toFixed(2)} · collect radius ${Math.round(S.collectRadius)}px`;
+    case 'gc': return `now: sweep collects ${Math.round((S.gcSweepPct||0)*100)}% every ${(S.gcSweepPeriod||0).toFixed(2)}s · swept xp ×${(S.gcValueMul||1).toFixed(2)}`;
     case 'fortress': return `now: armor cap ${Math.round(S.armorCap)}, held ${Math.floor(G.armor)}`;
     case 'rainbow': return `now: ${Object.keys(elementPoints()).filter(k=>elementPoints()[k]>0).length} distinct elements`;
     case 'monoculture': return `now: deepest element ${Math.max(0,...Object.values(elementPoints()))} pts`;
@@ -4747,10 +4855,15 @@ function cardHtml(offer){
   } else {
     body += `<div>${d.desc}</div>`;
     if (d.kind==='orb') body += `<div class="ctags">dmg ${d.dmg} · cooldown ${d.cooldown}s</div>`;
-    else if (d.levels) body += `<div class="ctags">levels: ${d.levels.slice(1,3).join(' → ')} → …</div>`;
+    else if (d.levels) body += `<div class="clevels">${d.levels.slice(1).map((t,i)=>`lv${i+2}: ${t}`).join('<br>')}</div>`;
   }
-  if (offer.curses) body += offer.curses.map(c=>`<div class="curse">☠ ${c.text}</div>`).join('');
-  const pips = d.rarity==='cursed' ? '☠☠☠' : '◆'.repeat(RARITY_PIPS[d.rarity]) + '◇'.repeat(Math.max(0,6-RARITY_PIPS[d.rarity]));
+  if (offer.cursesBorne)
+    body += `<div class="curse">☠ no new curse — price already paid:</div>`
+      + (offer.curses||[]).map(c=>`<div class="curse">☠ already borne: ${c.text.replace(/^curse: /,'')}</div>`).join('');
+  else if (offer.curses) body += offer.curses.map(c=>`<div class="curse">☠ ${c.text}</div>`).join('');
+  // filled pips only = rarity tier (common ◆ … anomalous ◆×7, ultimate ◆×8).
+  // filled+empty totaling 6 read as "6 diamonds" and understated the ladder.
+  const pips = d.rarity==='cursed' ? '☠☠☠' : '◆'.repeat(RARITY_PIPS[d.rarity]||1);
   return `<div class="cname">${ELEMENTS[d.tags.element].glyph} ${d.name}${ownedLvl?` lv${ownedLvl}→${ownedLvl+1}`:''}</div>
     <div class="ctags">${tags} · <span class="pips">${pips}</span></div>${body}`;
 }
@@ -5204,5 +5317,6 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   openResim, importReplayData, resimSeekStep, resimStep, doReroll, doSkip,
   recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV,
   enemyCollisionStep, enemyMass, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow,
+  gainXp, xpMultiplierNow, renderXpOrbs, saveRun, loadSave, rollOffers,
   levelCapFor, atLevelCap, offerPool, maybeEvolution, applyEvolution, renderEvolution, traits:()=>G?.traits,
   makeFusedDef, eligibleFusions, fusionOffer, applyFusion, hasEffect, snapshotState, restoreSnapshot };

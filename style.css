@@ -64,11 +64,24 @@ button:active { background: #1e2c42; }
 button.big { font-size: 19px; font-weight: 700; padding: 16px 30px; border-color: var(--accent2); color: var(--accent2); }
 .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
 
-#cards { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 440px; }
-.card { text-align: left; padding: calc(14px * var(--cardscale)); border-radius: 12px; background: var(--panel);
-  border: 2px solid var(--line); width: 100%; font-size: calc(14px * var(--cardscale)); line-height: 1.45; }
-.card .cname { font-size: calc(18px * var(--cardscale)); font-weight: 700; }
-.card .ctags { color: var(--dim); font-size: calc(12px * var(--cardscale)); margin: 2px 0 6px; }
+/* offer screen (round 28): header + actions pinned, cards scroll between.
+   centered flex clipped both ends when 3 tall cards exceeded the phone
+   viewport (oz screenshot 2026-12-19) — never center this screen. */
+#screen-levelup { justify-content: flex-start; gap: 8px; overflow: hidden;
+  padding: calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom)); }
+#levelup-title { flex: none; font-size: 20px; line-height: 1.25; }
+#cards { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 440px;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; padding: 2px; }
+.offer-actions { flex: none; width: 100%; max-width: 440px; flex-wrap: nowrap; }
+.offer-actions button { flex: 1 1 0; min-width: 0; min-height: 48px; padding: 10px 8px;
+  font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card { text-align: left; padding: calc(10px * var(--cardscale)) calc(12px * var(--cardscale));
+  border-radius: 12px; background: var(--panel); flex: none;
+  border: 2px solid var(--line); width: 100%; font-size: calc(13px * var(--cardscale)); line-height: 1.38; }
+.card .cname { font-size: calc(16px * var(--cardscale)); font-weight: 700; line-height: 1.25; }
+.card .ctags { color: var(--dim); font-size: calc(11px * var(--cardscale)); margin: 2px 0 4px; line-height: 1.35; }
+.card .clevels { color: var(--dim); font-size: calc(11px * var(--cardscale)); margin-top: 4px; line-height: 1.4; }
 .card .curse { color: var(--danger); }
 .card .pips { letter-spacing: 2px; }
 .card.r-common { border-style: solid; }

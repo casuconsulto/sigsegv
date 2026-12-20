@@ -478,11 +478,12 @@ const PASSIVES = [
     tags:{ element:'metal', effect:'magnet', scaling:'xp' },
     desc:'magnet radius 80px: xp orbs stream to your finger.',
     visual:'faint dashed magnet ring at finger, xp orbs stream in',
-    levels:['magnet radius 80px','magnet radius 115px, collect radius +14',
-      'magnet radius 155px, orbs pulled faster','magnet radius 200px, collect radius +14',
-      'magnet radius 260px — the field comes to you'],
-    beyond:'magnet radius +30px',
+    levels:['magnet radius 80px, pull ×1','magnet radius 115px, pull ×1.15, collect radius +14',
+      'magnet radius 155px, orbs pulled faster (pull ×1.45)','magnet radius 200px, pull ×1.7, collect radius +14',
+      'magnet radius 260px, pull ×2 — the field comes to you'],
+    beyond:'magnet radius +30px, pull +0.15',
     apply:(s,g,lvl)=>{ s.magnetRadius=Math.max(s.magnetRadius,[0,80,115,155,200,260][Math.min(5,lvl)]+(lvl>5?(lvl-5)*30:0));
+      s.magnetPull=Math.max(s.magnetPull||1,[0,1,1.15,1.45,1.7,2][Math.min(5,lvl)]+(lvl>5?(lvl-5)*0.15:0));
       if(lvl===2||lvl===4)s.collectRadius+=14; } },
   { id:'bloodpact', name:'blood pact', kind:'passive', rarity:'rare', family:'venom',
     tags:{ element:'poison', scaling:'damage', trigger:'periodic' },
