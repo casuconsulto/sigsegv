@@ -45,6 +45,7 @@
     <p class="tag">hold the firewall. the horde is invalid memory access.</p>
     <p class="how">drag anywhere to steer the launcher. it auto-fires. orbs bounce off the horde — there are no pegs, the horde is the pegs. level up, pick 1 of 3, don't let them chew through the firewall.</p>
     <button id="btn-start" class="big">▶ start run</button>
+    <button id="btn-pool" class="big">⬢ pool (prototype)</button>
     <button id="btn-daily">⚄ daily seed run</button>
     <div class="row seed-row">
       <input id="seed-input" type="text" inputmode="text" autocomplete="off"
@@ -73,6 +74,32 @@
     <div class="row offer-actions">
       <button id="btn-reroll">↻ reroll</button>
       <button id="btn-skip">skip → repair firewall</button>
+    </div>
+  </section>
+
+  <div id="pool-controls" class="hidden" aria-label="pool controls">
+    <div id="pool-status">pool</div>
+    <div id="pool-deck" aria-label="rack deck order"></div>
+    <div class="pool-sliders">
+      <label>power <input id="pool-power" type="range" min="15" max="100" value="62"></label>
+      <label>spin <input id="pool-spin" type="range" min="-100" max="100" value="0"></label>
+    </div>
+    <div class="row pool-actions">
+      <button id="btn-pool-orb">↻ orb</button>
+      <button id="btn-pool-strike" class="big">⬢ strike</button>
+      <button id="btn-pool-home">home</button>
+    </div>
+    <p class="dim small">drag on table to aim · pockets + kills pay ¤ · horde advances after every shot</p>
+  </div>
+
+  <section id="screen-pool-shop" class="screen hidden">
+    <h2 id="pool-shop-title">pool shop</h2>
+    <p id="pool-shop-status" class="dim"></p>
+    <div id="pool-shop-deck"></div>
+    <div id="pool-shop-items"></div>
+    <div class="row offer-actions">
+      <button id="btn-pool-reroll">↻ reroll shop</button>
+      <button id="btn-pool-next" class="big">▶ next rack</button>
     </div>
   </section>
 

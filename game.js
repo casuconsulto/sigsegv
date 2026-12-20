@@ -774,7 +774,7 @@ function drawReplay(){
 // summaries. Bounded (cap + truncation counter), negligible perf (pushes
 // only). Export .json / .log / clipboard from pause + crashdump; the debug
 // bundle button packages this + the replay JSON together.
-const BUILD = 'sigsegv round 31 (xp drift-to-you + ball-x-pit fusion bubble)';
+const BUILD = 'sigsegv round 33 (pool mode prototype)';
 let SL = null;
 function sessionLogReset(){
   SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
@@ -1460,6 +1460,7 @@ function renderEvolution(){
       replayInput('evo', { id:ev.id, trait:tid });
       applyEvolution(tid);
       if (G.evoPending){ renderEvolution(); return; }
+      if (G.mode==='pool'){ poolFinishLevelup(); return; }
       G.levelup = false; hideScreens();
       if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
     };
@@ -2522,7 +2523,7 @@ function renderEnding(lx, ly){
 
 // ---------- save / resume ----------
 function saveRun(){
-  if (RESIM || !G || G.ended) return;
+  if (RESIM || !G || G.ended || G.mode==='pool') return;
   const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, popsFx, currentOffers, pegEvent, powerups, ...rest } = G;
   store.set('save', { ...rest,
     // xp/dmg persisted (round 28): a resumed elite keeps its ×6 xp
@@ -2883,6 +2884,7 @@ function powerupBallCollide(b){
 // ---------- update ----------
 function update(dt){
   if (!G || G.paused || G.levelup || G.ended) return;
+  if (G.mode==='pool'){ poolUpdate(dt); return; }
   if (G.ending){
     G.ending.t += dt;
     updateEnding(dt);
@@ -4350,6 +4352,7 @@ function render(){
   }
   drawThemeAmbient(th, G ? G.t : performance.now()/1000);
   if (!G){ drawIdle(); return; }
+  if (G.mode==='pool'){ renderPool(); return; }
   ctx.save();
   if (G.shake>0 && !settings.reduced) ctx.translate((eHash(Math.floor(G.t*60))-0.5)*2*G.shake, (eHash(Math.floor(G.t*60)+77)-0.5)*2*G.shake); // render never consumes rng
   const pts = elementPoints();
@@ -4888,8 +4891,1020 @@ function drawIdle(){
   ctx.fillText('∅', W/2, H/2);
 }
 
+// ---------- pool mode prototype (round 33, oz) ----------
+// Ultrapool is the FEEL reference only (aim lines, pocket magnetism,
+// rack placement, cocktail fusion halves) — structure is sigsegv's:
+// move economy, horde advances one step per shot, clear the rack to
+// reach the shop, pockets AND damage-kills pay currency, pocketing a
+// horde ball kills it, in-round xp level-ups are mostly passives
+// (snacks). no score target, no fixed round count, no surplus
+// conversion. endless escalating racks, boss rack every 5.
+// entry is a home button; pachinko players are never locked.
+const POOL_POCKETS = [
+  { id:'tl', fx:0, fy:0, mult:2, label:'×2' }, { id:'tr', fx:1, fy:0, mult:2, label:'×2' },
+  { id:'ml', fx:0, fy:0.5, mult:3, label:'×3' }, { id:'mr', fx:1, fy:0.5, mult:3, label:'×3' },
+  { id:'bl', fx:0, fy:1, mult:2, label:'×2' }, { id:'br', fx:1, fy:1, mult:2, label:'×2' },
+];
+const POOL_BUFFS = [
+  { id:'dmg', name:'hot chalk', glyph:'🜂', desc:'+45% shot damage for this rack', price:14 },
+  { id:'magnet', name:'pocket magnet+', glyph:'◎', desc:'pockets pull much harder this rack', price:12 },
+  { id:'spin', name:'english wax', glyph:'↻', desc:'spin curves twice as hard this rack', price:10 },
+  { id:'volley', name:'split cue', glyph:'⑂', desc:'+1 ball per volley this rack', price:18 },
+  { id:'greed', name:'greedy felt', glyph:'¤', desc:'+50% currency from pockets + kills this rack', price:16 },
+];
+function poolTable(){
+  const left = 26, right = W-26, top = 118, bottom = Math.max(top+300, H-178);
+  return { left, right, top, bottom, w:right-left, h:bottom-top,
+    cx:(left+right)/2, cueY:bottom-54 };
+}
+function poolPocketPos(p){
+  const t = poolTable();
+  return { x:t.left + p.fx*t.w, y:t.top + p.fy*t.h, r:23, mult:p.mult, id:p.id, label:p.label };
+}
+function poolAdjacency(){
+  // placement in the rack/deck matters: neighboring orbs in deck order
+  // synergize. same family +8% damage/score, same element +5%, a
+  // different-element neighbor +3% (diversity). shown on deck chips.
+  const P = G.pool, deck = P.deck;
+  let pairs = 0, mul = 1;
+  const per = {};
+  for (let i=0;i<deck.length-1;i++){
+    const a = findDef(deck[i]), b = findDef(deck[i+1]);
+    if (!a || !b) continue;
+    let m = 1;
+    if (a.family && a.family===b.family) m += 0.08;
+    if (a.tags.element===b.tags.element) m += 0.05; else m += 0.03;
+    if (m>1){ pairs++; mul *= m; per[deck[i]] = (per[deck[i]]||1)*m; per[deck[i+1]] = (per[deck[i+1]]||1)*m; }
+  }
+  return { pairs, mul, per };
+}
+function poolCurrencyMul(){ return (G.pool.buffs.greed ? 1.5 : 1) * poolAdjacency().mul; }
+function poolPay(amount, x, y, why){
+  const paid = Math.max(1, Math.round(amount * poolCurrencyMul()));
+  G.pool.currency += paid; G.pool.earned += paid;
+  addText(x, y, `+¤${paid} ${why}`, '#ffd24d', paid>=20, true);
+  slog('pool-pay', { amount:paid, why, currency:G.pool.currency });
+  return paid;
+}
+function poolScore(amount, x, y, why){
+  const pts = Math.max(1, Math.round(amount));
+  G.pool.score += pts; G.pool.rackScore += pts;
+  if (x!=null) addText(x, y, `+${pts}${why?' '+why:''}`, '#9fe8c1', pts>=100);
+  return pts;
+}
+function poolGainXp(n){
+  G.xp += n * S.xpMul;
+  while (G.xp >= G.xpNext){
+    G.xp -= G.xpNext; G.level++;
+    G.xpNext = Math.round(6 + G.level*3.6 + G.level*G.level*0.12);
+    G.pendingLevelups = (G.pendingLevelups||0)+1;
+    slog('pool-levelup', { level:G.level });
+    sfx('level');
+  }
+}
+function poolEnemyDefForRack(rack){
+  const pool = ENEMIES.filter(e=>rack>=1 + Math.floor(e.from/55));
+  let total = pool.reduce((a,e)=>a+e.weight,0), r = rng()*total;
+  for (const e of pool){ r-=e.weight; if (r<=0) return e; }
+  return pool[0];
+}
+function poolMakeEnemy(def, x, y, rack, opts={}){
+  const affinities = ['neutral','neutral','fire','wood','void','poison','shield','holy','dark','frost','earth','metal','lightning','air','chaos'];
+  const affinity = opts.affinity || def.forceAffinity || (rack<2 ? 'neutral' : choice(affinities));
+  const hpScale = (1 + (rack-1)*0.55) * (opts.boss?1:1);
+  const hp = Math.round(def.hp * hpScale * (opts.elite?4:1));
+  return { def, affinity, x, y, vx:0, vy:0, r:opts.r || clamp(def.radius,12,20),
+    hp, maxHp:hp, speed:def.speed, dmg:def.dmg, xp:def.xp*(opts.elite?4:1),
+    value:Math.max(2, Math.round((def.xp*3 + def.hp/9) * (1+(rack-1)*0.22) * (opts.elite?4:1))),
+    affixes:[], burn:0, burnDps:0, venom:0, venomDps:0, slow:0, slowPct:0,
+    curseStacks:0, armor:affinity==='shield'?Math.round(hp*0.25):0,
+    elite:!!opts.elite, boss:!!opts.boss, name:opts.name||null, flash:0,
+    seed:rng()*10, hitCd:{}, dead:false, rackRow:opts.row||0 };
+}
+function poolRackLayout(rack){
+  // triangular rack, apex toward the cue. placement matters: back rows
+  // are worth more and shield the front; same-affinity neighbors pay
+  // a chain bonus when pocketed/killed next to each other.
+  const t = poolTable(), bossRack = rack%5===0;
+  const enemies = [];
+  if (bossRack){
+    const bd = BOSSES[Math.min(BOSSES.length-1, Math.floor(rack/5)-1)] || BOSS;
+    const boss = poolMakeEnemy(ENEMIES[2], t.cx, t.top+t.h*0.30, rack,
+      { boss:true, elite:true, r:34, name:bd.name, affinity:bd.id==='kernelpanic'?'void':'shield' });
+    boss.def = bd; boss.hp = boss.maxHp = Math.round(260 * (1+(rack-5)*0.35));
+    boss.value = 90 + rack*8; boss.xp = 30; boss.dmg = bd.dmg;
+    enemies.push(boss);
+    const adds = 6 + Math.min(6, rack);
+    for (let i=0;i<adds;i++){
+      const a = i/adds*Math.PI*2;
+      enemies.push(poolMakeEnemy(poolEnemyDefForRack(rack),
+        t.cx+Math.cos(a)*Math.min(118,t.w*0.34), t.top+t.h*0.30+Math.sin(a)*86, rack, { row:1 }));
+    }
+    return enemies;
+  }
+  const rows = Math.min(6, 3 + rack); // rack1:4 rows/10 balls, rack2:5/15, rack3+:6/21
+  const spacing = Math.min(38, t.w/(rows+1));
+  const apexY = t.top + t.h*0.24;
+  for (let row=0; row<rows; row++){
+    const n = row+1;
+    for (let i=0;i<n;i++){
+      const x = t.cx + (i-(n-1)/2)*spacing + rand(-2,2);
+      const y = apexY + row*spacing*0.88;
+      const elite = rack>=3 && rng() < 0.05 + rack*0.008;
+      const en = poolMakeEnemy(poolEnemyDefForRack(rack), x, y, rack, { row, elite });
+      en.value = Math.round(en.value * (1 + row*0.18)); // back rows pay more
+      enemies.push(en);
+    }
+  }
+  return enemies;
+}
+function poolPegs(rack){
+  const t = poolTable(), pegs = [];
+  const patterns = [
+    [[0.22,0.52],[0.78,0.52],[0.5,0.62]],
+    [[0.18,0.45],[0.82,0.45],[0.32,0.66],[0.68,0.66]],
+    [[0.5,0.48],[0.2,0.62],[0.8,0.62],[0.36,0.78],[0.64,0.78]],
+    [[0.14,0.55],[0.38,0.55],[0.62,0.55],[0.86,0.55],[0.5,0.74]],
+  ];
+  const pat = patterns[(rack-1)%patterns.length];
+  for (const [fx,fy] of pat)
+    pegs.push({ x:t.left+fx*t.w, y:t.top+fy*t.h, r:7, solid:rng()<0.4, hp:3, charge:0 });
+  return pegs;
+}
+function startPool(seed){
+  if (seed!=null) pendingSeed = seed>>>0;
+  else {
+    const typed = parseSeed($('seed-input')?.value);
+    if (typed!=null) pendingSeed = typed;
+  }
+  newRun(null);
+  G.mode = 'pool';
+  G.orbsOwned = { pebble:1, ember:1 };
+  G.picks = [];
+  G.pool = {
+    rack:0, currency:24, earned:0, score:0, rackScore:0, shots:0, rackShots:0,
+    deck:['pebble','ember'], selected:0, phase:'aim', // aim|rolling|shop|over
+    aim:-Math.PI/2, power:0.62, spin:0, balls:[], pegs:[], buffs:{},
+    combo:0, comboBest:0, pocketed:0, killed:0, breached:0, shop:null,
+    rerollCost:5, cocktailFirst:null, settleTimer:0, shotCombo:0,
+  };
+  rebuildStats(); checkSets();
+  slog('pool-start', { seed:G.seed, seedTraits:seedTraits(G.seed).labels });
+  replayInput('pool-start', { seed:G.seed });
+  hideScreens(); $('hud').classList.remove('hidden');
+  $('pool-controls').classList.remove('hidden');
+  poolNextRack();
+  banner('pool: clear the rack. pockets + kills pay ¤.');
+  updateHud();
+}
+function poolNextRack(){
+  const P = G.pool;
+  P.rack++; P.rackScore = 0; P.rackShots = 0; P.balls = []; P.combo = 0;
+  P.phase = 'aim'; P.shop = null; P.cocktailFirst = null;
+  G.enemies = poolRackLayout(P.rack);
+  P.pegs = poolPegs(P.rack);
+  G.t = (P.rack-1)*75; // rarity/family grammar reads run depth
+  slog('pool-rack', { rack:P.rack, enemies:G.enemies.length,
+    boss:P.rack%5===0, currency:P.currency });
+  replayEvent('pool-rack', { rack:P.rack });
+  if (P.rack%5===0) banner(`boss rack ${P.rack}: ${G.enemies.find(e=>e.boss)?.name||'boss'}`);
+  else if (P.rack>1) banner(`rack ${P.rack}: horde advances per shot`);
+  poolSyncControls(); updateHud();
+}
+function poolCuePos(){
+  const t = poolTable();
+  return { x:t.cx, y:t.cueY };
+}
+function poolSelectedDef(){
+  const P = G.pool;
+  P.selected = clamp(P.selected, 0, Math.max(0,P.deck.length-1));
+  return findDef(P.deck[P.selected]);
+}
+function poolStrike(){
+  const P = G.pool;
+  if (!P || P.phase!=='aim' || G.levelup || G.paused || G.ended) return false;
+  const def = poolSelectedDef(); if (!def) return false;
+  const lvl = G.orbsOwned[def.id]||1;
+  const mods = orbLevelMods(def, lvl, G.traits?.[def.id]);
+  const count = mods.count + (P.buffs.volley?1:0);
+  const cue = poolCuePos();
+  const speed = 330 + P.power*620;
+  P.balls = [];
+  for (let i=0;i<count;i++){
+    const off = count>1 ? (i-(count-1)/2)*18 : 0;
+    const px = -Math.sin(P.aim), py = Math.cos(P.aim);
+    P.balls.push({ def, lvl, mods, x:cue.x+px*off, y:cue.y+py*off,
+      vx:Math.cos(P.aim)*speed, vy:Math.sin(P.aim)*speed,
+      r:clamp(def.radius*mods.radiusMul*S.orbRadiusMul,7,15),
+      spin:P.spin, hitsLeft:def.hits+mods.hitsBonus+S.orbHitsBonus,
+      crit:rng()<effStats().critChance, trail:[], hitCd:{}, wallBounces:0,
+      splitDone:false, dead:false, pocketed:false });
+  }
+  P.phase = 'rolling'; P.shots++; P.rackShots++; P.shotCombo = 0; P.settleTimer = 0;
+  slog('pool-shot', { rack:P.rack, shot:P.rackShots, orb:def.id, lvl,
+    aim:r3(P.aim), power:r3(P.power), spin:r3(P.spin), count });
+  replayInput('pool-shot', { orb:def.id, aim:r3(P.aim), power:r3(P.power), spin:r3(P.spin) });
+  sfx('hit', def.tags.element);
+  poolSyncControls(); updateHud();
+  return true;
+}
+function poolComboBump(x, y, why){
+  const P = G.pool;
+  P.combo++; P.shotCombo++; P.comboBest = Math.max(P.comboBest, P.combo);
+  G.combo = P.combo; G.comboBest = Math.max(G.comboBest||0, P.combo);
+  if (P.combo>=3) addText(x, y-24, `✳ combo ×${P.combo} ${why}`, '#ffd24d', P.combo>=6, true);
+  return 1 + Math.max(0,P.combo-1)*0.25;
+}
+function poolNeighborBonus(en){
+  // rack placement: same-affinity neighbors still standing pay a chain bonus
+  let n = 0;
+  for (const o of G.enemies)
+    if (o!==en && !o.dead && o.affinity===en.affinity &&
+        Math.hypot(o.x-en.x,o.y-en.y)<92) n++;
+  return 1 + Math.min(3,n)*0.15;
+}
+function poolDefeatEnemy(en, route, pocket){
+  if (en.dead) return;
+  en.dead = true;
+  const P = G.pool;
+  G.kills++;
+  const comboMul = poolComboBump(en.x, en.y, route);
+  const pocketMul = pocket ? pocket.mult : 1;
+  const chainMul = poolNeighborBonus(en);
+  const score = en.value*10*pocketMul*comboMul*chainMul;
+  poolScore(score, en.x, en.y-en.r-8, route==='pocket'?`pocket ${pocket.label}`:'kill');
+  // both routes pay currency (oz): pocketing a horde ball kills it and
+  // pays pocket-multiplied; defeating by damage pays flat value.
+  poolPay(en.value*pocketMul*comboMul*chainMul, en.x, en.y+en.r+14,
+    route==='pocket'?'pocketed':'defeated');
+  poolGainXp(en.xp);
+  if (route==='pocket') P.pocketed++; else P.killed++;
+  burst(en.x, en.y, en.affinity, en.elite?24:12);
+  glyphPop(en.x, en.y, en.affinity, route==='pocket'?'◎':'✸');
+  slog('pool-defeat', { route, def:en.def.id, affinity:en.affinity,
+    value:en.value, pocket:pocket?.id||null, pocketMul, combo:P.combo,
+    boss:!!en.boss, elite:!!en.elite });
+  replayEvent('pool-defeat', { route, def:en.def.id });
+  sfx('kill');
+  if (en.boss) banner(`${en.name} ${route==='pocket'?'pocketed':'defeated'} — boss rack broken`);
+}
+function poolDamageEnemy(en, amount, element, ball){
+  if (en.dead || amount<=0) return 0;
+  let dmg = amount * (AFFINITY[element]?.[en.affinity] ?? 1);
+  if (en.curseStacks) dmg *= 1 + en.curseStacks*S.curseAmp;
+  if (en.affinity==='shield' && element!=='poison' && element!=='void') dmg *= 0.55;
+  if (en.armor>0 && element!=='poison'){
+    const absorbed = Math.min(en.armor, dmg*(element==='void'?0.5:1));
+    en.armor -= absorbed; dmg -= absorbed;
+  }
+  dmg = Math.max(0, dmg);
+  en.hp -= dmg; en.flash = 0.1;
+  poolScore(dmg, null, null);
+  if (settings.dmgnum && dmg>=1)
+    addText(en.x+rand(-8,8), en.y-en.r, String(Math.round(dmg)), ball?.crit?'#ffd24d':'#d7e3f4', ball?.crit);
+  if (en.hp<=0) poolDefeatEnemy(en, 'damage', null);
+  return dmg;
+}
+function poolApplyBallEffects(ball, en, impactSpeed){
+  const def = ball.def, e = effStats();
+  const adj = poolAdjacency().per[def.id] || 1;
+  const speedMul = 0.65 + clamp(impactSpeed/620,0,1.15);
+  const base = def.dmg * ball.mods.dmgMul * e.dmgMul * speedMul * adj
+    * (ball.crit?2:1) * (G.pool.buffs.dmg?1.45:1);
+  const element = def.tags.element==='chaos'
+    ? choice(Object.keys(ELEMENTS).filter(x=>x!=='chaos')) : def.tags.element;
+  poolDamageEnemy(en, base, element, ball);
+  if (en.dead) return;
+  const eff = ball.mods.effectMul;
+  if (def.burnDps){ en.burn = Math.max(en.burn, def.burnTime||2); en.burnDps = Math.max(en.burnDps, def.burnDps*eff*e.burnMul); }
+  if (def.venomDps){ en.venom = Math.max(en.venom, def.venomTime||3); en.venomDps = Math.max(en.venomDps, def.venomDps*eff); }
+  if (def.slowPct){ en.slow = Math.max(en.slow, def.slowTime||1.5); en.slowPct = Math.max(en.slowPct, def.slowPct*eff); }
+  if (hasEffect(def,'curse')) applyCurse(en, 2+Math.floor(ball.lvl/2), ball.lvl);
+  if (hasEffect(def,'cleanse')){ const had = cleanseEnemy(en,true);
+    if (had) addText(en.x,en.y-en.r-14,'☀ cleansed',elColor('holy')); }
+  if (def.armorPerHit) gainArmor(def.armorPerHit*eff);
+  if (def.shred) en.armor = Math.max(0, en.armor-def.shred*eff);
+  if (def.vampirePct) gainArmor(base*def.vampirePct*eff*0.35);
+  if (def.knockback){
+    const d = Math.hypot(en.x-ball.x,en.y-ball.y)||1;
+    en.vx += (en.x-ball.x)/d*def.knockback*eff*0.55;
+    en.vy += (en.y-ball.y)/d*def.knockback*eff*0.55;
+  }
+  if (def.chain){
+    let from = en; const hit = new Set([en]);
+    for (let i=0;i<def.chain+(S.chainBonus||0);i++){
+      let best=null, bd=150;
+      for (const o of G.enemies){
+        if (o.dead || hit.has(o)) continue;
+        const d = Math.hypot(o.x-from.x,o.y-from.y);
+        if (d<bd){ bd=d; best=o; }
+      }
+      if (!best) break;
+      arcFx(from.x,from.y,best.x,best.y,'lightning',0.4);
+      poolDamageEnemy(best, base*0.55, 'lightning', ball);
+      hit.add(best); from = best;
+    }
+  }
+  if (def.explode){
+    burstFx(en.x,en.y,element,def.aoe?.radius||62);
+    for (const o of G.enemies)
+      if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<(def.aoe?.radius||62))
+        poolDamageEnemy(o, def.explode*eff*e.dmgMul, element, ball);
+  }
+  if (def.split && !ball.splitDone){
+    ball.splitDone = true;
+    for (let i=0;i<def.split;i++){
+      const a = Math.atan2(ball.vy,ball.vx) + (i?0.55:-0.55);
+      const sp = Math.hypot(ball.vx,ball.vy)*0.8;
+      G.pool.balls.push({ ...ball, x:ball.x, y:ball.y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp,
+        r:Math.max(6,ball.r*0.8), trail:[], hitCd:{}, splitDone:true });
+    }
+  }
+}
+function poolPocketCheck(body, isBall){
+  const P = G.pool;
+  const magnetR = P.buffs.magnet ? 92 : 62;
+  for (const p of POOL_POCKETS){
+    const pk = poolPocketPos(p);
+    const dx = pk.x-body.x, dy = pk.y-body.y, d = Math.hypot(dx,dy);
+    if (d < magnetR && d>1){
+      // pocket magnetism (feel): generous pull near the jaws
+      const pull = (1-d/magnetR) * (P.buffs.magnet?980:620);
+      body.vx += dx/d*pull*STEP; body.vy += dy/d*pull*STEP;
+    }
+    if (d < pk.r-3){
+      if (isBall){
+        if (body.pocketed) return true;
+        body.pocketed = true; body.dead = true;
+        const comboMul = poolComboBump(pk.x, pk.y, 'cue pocket');
+        poolScore(60*pk.mult*comboMul, pk.x, pk.y-28, `cue ${pk.label}`);
+        poolPay(6*pk.mult*comboMul, pk.x, pk.y+30, 'cue pocket');
+        slog('pool-cue-pocket', { pocket:pk.id, mult:pk.mult, orb:body.def.id });
+        glyphPop(pk.x,pk.y,body.def.tags.element,'◎');
+        sfx('zeroday');
+      } else {
+        poolDefeatEnemy(body, 'pocket', pk);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+function poolCollide(a, b, dt){
+  const dx = b.x-a.x, dy = b.y-a.y;
+  const min = a.r+b.r, d2 = dx*dx+dy*dy;
+  if (d2>=min*min || d2===0) return 0;
+  const d = Math.sqrt(d2), nx = dx/d, ny = dy/d, overlap = min-d;
+  const ma = a.mass||1, mb = b.mass||1, total = ma+mb;
+  a.x -= nx*overlap*(mb/total); a.y -= ny*overlap*(mb/total);
+  b.x += nx*overlap*(ma/total); b.y += ny*overlap*(ma/total);
+  const rvx = b.vx-a.vx, rvy = b.vy-a.vy;
+  const rel = rvx*nx + rvy*ny;
+  if (rel>=0) return 0;
+  const rest = 0.92;
+  const impulse = -(1+rest)*rel/total;
+  a.vx -= impulse*mb*nx; a.vy -= impulse*mb*ny;
+  b.vx += impulse*ma*nx; b.vy += impulse*ma*ny;
+  return Math.abs(rel);
+}
+function poolUpdate(dt){
+  const P = G.pool;
+  if (!P || G.paused || G.levelup || G.ended) return;
+  G.t += dt;
+  for (const fx of G.burstsFx) fx.t += dt;
+  G.burstsFx = G.burstsFx.filter(f=>f.t<f.dur);
+  for (const fx of G.popsFx) fx.t += dt;
+  G.popsFx = G.popsFx.filter(f=>f.t<f.dur);
+  for (const p of G.particles){ p.life -= dt; if(p.x!=null && p.vx!=null){ p.x+=p.vx*dt; p.y+=p.vy*dt; } }
+  G.particles = G.particles.filter(p=>p.life>0);
+  for (const tx of G.texts){ tx.life -= dt; tx.y -= 24*dt; }
+  G.texts = G.texts.filter(tx=>tx.life>0);
+  if (P.phase!=='rolling') return;
+  const t = poolTable();
+  const bodies = [];
+  for (const b of P.balls) if (!b.dead){ b.mass = 1; bodies.push(b); }
+  for (const en of G.enemies) if (!en.dead){ en.mass = en.boss?7:en.elite?2.6:1.35; bodies.push(en); }
+  // spin/english: strike offset curves the ball, decays as it rolls
+  for (const b of P.balls){
+    if (b.dead) continue;
+    const sp = Math.hypot(b.vx,b.vy);
+    if (sp>20 && b.spin){
+      const curve = b.spin * (P.buffs.spin?520:260) * clamp(sp/520,0.25,1);
+      b.vx += (-b.vy/sp)*curve*dt;
+      b.vy += ( b.vx/sp)*curve*dt;
+      b.spin *= Math.pow(0.45, dt);
+    }
+    if (b.def.tags.behavior==='boomerang'){
+      const cue = poolCuePos();
+      b.vx += (cue.x-b.x)*0.55*dt; b.vy += (cue.y-b.y)*0.55*dt;
+    }
+    if (b.def.magnet){
+      for (const en of G.enemies){
+        if (en.dead) continue;
+        const dx=b.x-en.x, dy=b.y-en.y, d=Math.hypot(dx,dy);
+        if (d>1 && d<b.def.magnet*1.4){ en.vx += dx/d*260*dt; en.vy += dy/d*260*dt; }
+      }
+    }
+    b.trail.push([b.x,b.y]); if (b.trail.length>16) b.trail.shift();
+  }
+  for (const body of bodies){
+    body.x += body.vx*dt; body.y += body.vy*dt;
+    const friction = body.def && body.mods ? 0.42 : 0.30; // cue balls roll longer
+    const keep = Math.pow(friction, dt);
+    body.vx *= keep; body.vy *= keep;
+    if (Math.hypot(body.vx,body.vy)<7){ body.vx=0; body.vy=0; }
+    // rails (pocket jaws handled by magnetism/capture first)
+    const isBall = !!body.mods;
+    if (!poolPocketCheck(body, isBall)){
+      if (body.x < t.left+body.r){ body.x=t.left+body.r; body.vx=Math.abs(body.vx)*0.92;
+        if (isBall){ body.wallBounces++; body.vy += (body.spin||0)*70; } }
+      if (body.x > t.right-body.r){ body.x=t.right-body.r; body.vx=-Math.abs(body.vx)*0.92;
+        if (isBall){ body.wallBounces++; body.vy += (body.spin||0)*70; } }
+      if (body.y < t.top+body.r){ body.y=t.top+body.r; body.vy=Math.abs(body.vy)*0.92;
+        if (isBall) body.wallBounces++; }
+      if (body.y > t.bottom-body.r){ body.y=t.bottom-body.r; body.vy=-Math.abs(body.vy)*0.92;
+        if (isBall) body.wallBounces++; }
+    }
+    if (body.flash>0) body.flash -= dt;
+  }
+  // pegs bounce everything; charged pegs zap the nearest horde ball
+  for (const body of bodies){
+    if (body.dead) continue;
+    for (const pg of P.pegs){
+      const dx=body.x-pg.x, dy=body.y-pg.y, min=body.r+pg.r, d=Math.hypot(dx,dy);
+      if (d<min && d>0){
+        body.x = pg.x+dx/d*min; body.y = pg.y+dy/d*min;
+        const vn = (body.vx*dx+body.vy*dy)/d;
+        if (vn<0){ body.vx -= 1.9*vn*dx/d; body.vy -= 1.9*vn*dy/d; }
+        if (body.mods){
+          pg.charge++;
+          if (!pg.solid && --pg.hp<=0){
+            pg.dead = true; poolPay(3, pg.x, pg.y-14, 'peg break'); poolGainXp(1);
+          } else if (pg.charge>=3){
+            pg.charge = 0;
+            let best=null,bd=170;
+            for (const en of G.enemies){ if(en.dead)continue;
+              const dd=Math.hypot(en.x-pg.x,en.y-pg.y); if(dd<bd){bd=dd;best=en;} }
+            if (best){ arcFx(pg.x,pg.y,best.x,best.y,'lightning',0.4);
+              poolDamageEnemy(best, 16*effStats().dmgMul, 'lightning', body); }
+          }
+        }
+      }
+    }
+  }
+  P.pegs = P.pegs.filter(p=>!p.dead);
+  // body collisions: cue->enemy damages, enemy->enemy transfers a little
+  for (let i=0;i<bodies.length;i++) for (let j=i+1;j<bodies.length;j++){
+    const a=bodies[i], b=bodies[j];
+    if (a.dead || b.dead) continue;
+    const aBall = !!a.mods, bBall = !!b.mods;
+    const ghost = (aBall && a.def.tags.behavior==='ghost') || (bBall && b.def.tags.behavior==='ghost');
+    let impact = 0;
+    if (ghost){
+      const ball = aBall?a:b, en = aBall?b:a;
+      if (Math.hypot(ball.x-en.x,ball.y-en.y) < ball.r+en.r)
+        impact = Math.hypot(ball.vx-en.vx, ball.vy-en.vy);
+    } else impact = poolCollide(a,b,dt);
+    if (impact<42) continue;
+    if (aBall !== bBall){
+      const ball = aBall?a:b, en = aBall?b:a;
+      const key = en.def.id+':'+Math.round(en.seed*1000);
+      if (G.t - (ball.hitCd[key]||-9) < 0.28) continue;
+      ball.hitCd[key] = G.t;
+      ball.hitsLeft--;
+      if (ball.wallBounces>0) poolScore(ball.wallBounces*12, en.x, en.y-en.r-20, 'bank');
+      poolApplyBallEffects(ball, en, impact);
+      sfx('hit', ball.def.tags.element);
+      if (ball.hitsLeft<=0 && ball.def.tags.behavior!=='ghost') ball.dead = true;
+    } else if (!aBall && !bBall && impact>150){
+      // rack placement chain: hard horde-on-horde impacts wound both
+      poolDamageEnemy(a, impact*0.035, 'neutral', null);
+      poolDamageEnemy(b, impact*0.035, 'neutral', null);
+    }
+  }
+  G.enemies = G.enemies.filter(e=>!e.dead);
+  P.balls = P.balls.filter(b=>!b.dead);
+  const moving = [...P.balls, ...G.enemies].some(o=>Math.hypot(o.vx,o.vy)>9);
+  P.settleTimer += dt;
+  if (!moving || P.settleTimer>14) poolSettleShot();
+  updateHud();
+}
+function poolSettleShot(){
+  const P = G.pool;
+  P.balls = [];
+  // status ticks resolve between moves
+  for (const en of [...G.enemies]){
+    if (en.dead) continue;
+    if (en.burn>0){ en.burn--; poolDamageEnemy(en, en.burnDps, 'fire', null); }
+    if (!en.dead && en.venom>0){ en.venom--; poolDamageEnemy(en, en.venomDps, 'poison', null); }
+    if (en.slow>0) en.slow--;
+  }
+  G.enemies = G.enemies.filter(e=>!e.dead);
+  slog('pool-shot-settled', { rack:P.rack, shot:P.rackShots, score:P.rackScore,
+    currency:P.currency, enemies:G.enemies.length, combo:P.combo });
+  if (!G.enemies.length){ poolRackCleared(); return; }
+  // horde advances one step per move, toward the firewall rail
+  const gait = currentTraits()?.gait || { amp:0, freq:0 };
+  let breached = 0;
+  for (const en of G.enemies){
+    const step = (9 + P.rack*1.6 + en.speed*0.16) * (en.slow>0 ? 1-en.slowPct : 1);
+    en.y -= step;
+    en.x += Math.sin(G.t*gait.freq + en.seed)*gait.amp*0.35;
+    en.vx = 0; en.vy = 0;
+    if (en.y - en.r <= poolTable().top+4){
+      en.dead = true; breached++; P.breached++;
+      const before = G.fw;
+      // armor eats breach first, poison/void flavor aside: plain impact
+      const absorbed = Math.min(G.armor, en.dmg);
+      G.armor -= absorbed; G.fw -= (en.dmg-absorbed);
+      addText(en.x, poolTable().top+24, `✸ breach -${Math.round(before-G.fw)}`, '#ff7a59', true, true);
+      slog('pool-breach', { def:en.def.id, dmg:en.dmg, fw:Math.round(G.fw) });
+      P.combo = 0;
+    }
+  }
+  G.enemies = G.enemies.filter(e=>!e.dead);
+  if (breached) banner(`horde breached the rail ×${breached} — firewall ${Math.max(0,Math.ceil(G.fw))}`);
+  if (G.fw<=0){ poolEnd(false); return; }
+  if (!G.enemies.length){ poolRackCleared(); return; }
+  P.phase = 'aim';
+  if (G.pendingLevelups>0){ G.pendingLevelups--; poolOpenLevelup(); }
+  poolSyncControls(); updateHud();
+}
+function poolRackCleared(){
+  const P = G.pool;
+  const bonus = 10 + P.rack*4 + Math.max(0, 8-P.rackShots)*2;
+  P.currency += bonus; P.earned += bonus;
+  poolScore(150+P.rack*50, W/2, poolTable().top+70, 'rack clear');
+  slog('pool-rack-clear', { rack:P.rack, shots:P.rackShots, bonus,
+    currency:P.currency, score:P.score });
+  banner(`rack ${P.rack} cleared — +¤${bonus} clear bonus`);
+  sfx('level');
+  P.buffs = {}; // shop power-ups last one rack
+  if (G.pendingLevelups>0){ G.pendingLevelups--; poolOpenLevelup(true); return; }
+  poolOpenShop();
+}
+function poolPassiveOffers(n){
+  // in-round level-ups are mostly passives (snacks): passive pool only,
+  // prerequisites + caps honored, rarity weights read rack depth.
+  const w = rarityWeights(Math.min(300,(G.pool.rack-1)*45), effStats().luck, G.pity);
+  const avail = [...PASSIVES, ...ANOMALOUS, ...CURSED].filter(p=>{
+    const owned = G.picks.find(x=>x.id===p.id);
+    if (!owned && !requiresMet(p)) return false;
+    if (owned && atLevelCap(p, owned.lvl)) return false;
+    return true;
+  });
+  const offers = [];
+  while (offers.length<n && avail.length){
+    let total = avail.reduce((a,d)=>a+(w[d.rarity]||1),0), r = rng()*total, idx=0;
+    for (let i=0;i<avail.length;i++){ r-=w[avail[i].rarity]||1; if(r<=0){idx=i;break;} idx=i; }
+    const def = avail.splice(idx,1)[0];
+    const offer = { def };
+    if (def.cursePool && !G.picks.some(p=>p.id===def.id)){
+      const poolCopy = def.cursePool.slice(); offer.curses = [];
+      for (let i=0;i<(def.curseCount||1)&&poolCopy.length;i++)
+        offer.curses.push(poolCopy.splice(Math.floor(rng()*poolCopy.length),1)[0]);
+    }
+    offers.push(offer);
+  }
+  return offers;
+}
+function poolOpenLevelup(thenShop){
+  G.levelup = true;
+  G.pool.afterLevelupShop = !!thenShop;
+  $('levelup-title').textContent = `level ${G.level} — snack (passive) pick 1`;
+  const offers = poolPassiveOffers(3);
+  slog('pool-snack-offers', { level:G.level, options:offers.map(o=>o.def.id) });
+  const box = $('cards'); box.innerHTML = '';
+  for (const offer of offers){
+    const btn = document.createElement('button');
+    btn.className = 'card r-' + offer.def.rarity;
+    btn.innerHTML = cardHtml(offer);
+    btn.onclick = () => {
+      replayInput('pool-snack-pick', { id:offer.def.id });
+      const evolved = applyOffer(offer);
+      if (evolved){ renderEvolution(); return; }
+      poolFinishLevelup();
+    };
+    box.appendChild(btn);
+  }
+  $('btn-reroll').textContent = `↻ reroll (${G.rerolls})`;
+  $('btn-reroll').disabled = G.rerolls<=0;
+  $('btn-reroll').onclick = () => {
+    if (G.rerolls<=0) return;
+    G.rerolls--; poolOpenLevelup(G.pool.afterLevelupShop);
+  };
+  $('btn-skip').textContent = 'skip → +¤8';
+  $('btn-skip').disabled = false;
+  $('btn-skip').onclick = () => {
+    G.pool.currency += 8; slog('pool-snack-skip', { currency:G.pool.currency });
+    poolFinishLevelup();
+  };
+  show('screen-levelup');
+}
+function poolFinishLevelup(){
+  G.levelup = false; hideScreens();
+  $('btn-reroll').onclick = doReroll; $('btn-skip').onclick = doSkip;
+  if (G.pendingLevelups>0){ G.pendingLevelups--; poolOpenLevelup(G.pool.afterLevelupShop); return; }
+  if (G.pool.afterLevelupShop){ G.pool.afterLevelupShop=false; poolOpenShop(); return; }
+  G.pool.phase = 'aim'; poolSyncControls(); updateHud();
+}
+function poolShopRoll(){
+  const P = G.pool;
+  const w = rarityWeights(Math.min(300,P.rack*45), effStats().luck, G.pity);
+  const pickWeighted = list => {
+    let total=list.reduce((a,d)=>a+(w[d.rarity]||1),0), r=rng()*total;
+    for (const d of list){ r-=w[d.rarity]||1; if(r<=0) return d; }
+    return list[list.length-1];
+  };
+  const orbPool = ORBS.filter(o=>!(G.fusedParents||[]).includes(o.id)
+    && (G.orbsOwned[o.id] || requiresMet(o))
+    && !(G.orbsOwned[o.id] && atLevelCap(o,G.orbsOwned[o.id])));
+  const items = [];
+  const used = new Set();
+  for (let i=0;i<3 && orbPool.length;i++){
+    let def = pickWeighted(orbPool), guard=0;
+    while (used.has(def.id) && guard++<12) def = pickWeighted(orbPool);
+    used.add(def.id);
+    const owned = G.orbsOwned[def.id]||0;
+    items.push({ kind:'orb', id:def.id, sold:false,
+      price:Math.round(10 + (RARITY_PIPS[def.rarity]||1)*7 + owned*6 + P.rack*1.5) });
+  }
+  const snack = poolPassiveOffers(1)[0];
+  if (snack) items.push({ kind:'snack', id:snack.def.id,
+    curses:(snack.curses||[]).map(c=>c.id), sold:false,
+    price:Math.round(9 + (RARITY_PIPS[snack.def.rarity]||1)*6) });
+  for (let i=0;i<2;i++){
+    const buff = choice(POOL_BUFFS);
+    items.push({ kind:'buff', id:buff.id, sold:false, price:buff.price });
+  }
+  items.push({ kind:'repair', id:'repair', sold:false, price:14 });
+  items.push({ kind:'armor', id:'armor', sold:false, price:10 });
+  return items;
+}
+function poolOpenShop(){
+  const P = G.pool;
+  P.phase = 'shop'; P.rerollCost = 5; P.cocktailFirst = null;
+  if (!P.shop) P.shop = poolShopRoll();
+  slog('pool-shop-open', { rack:P.rack, currency:P.currency,
+    items:P.shop.map(i=>i.kind+':'+i.id+'@'+i.price) });
+  $('pool-controls').classList.add('hidden');
+  poolRenderShop();
+  show('screen-pool-shop');
+  updateHud();
+}
+function poolDeckChipsHTML(clickable){
+  const P = G.pool, adj = poolAdjacency();
+  return P.deck.map((id,i)=>{
+    const d = findDef(id), lvl = G.orbsOwned[id]||1;
+    const a = adj.per[id]||1;
+    return `<button class="pool-chip ${i===P.selected?'selected':''}" data-pool-deck="${i}"
+      ${clickable?'':'disabled'} title="deck position ${i+1}">${(d.elements||[d.tags.element]).map(e=>ELEMENTS[e].glyph).join('⬢')}
+      ${d.name} lv${lvl}${a>1?` <span class="adj">adj ×${a.toFixed(2)}</span>`:''}</button>`;
+  }).join('');
+}
+function poolRenderShop(){
+  const P = G.pool;
+  $('pool-shop-title').textContent = `rack ${P.rack} cleared — shop`;
+  $('pool-shop-status').textContent =
+    `¤${P.currency} · score ${P.score} · firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)} · deck adjacency ×${poolAdjacency().mul.toFixed(2)} (click a deck chip to move it left)`;
+  $('pool-shop-deck').innerHTML = poolDeckChipsHTML(true);
+  $('pool-shop-deck').querySelectorAll('[data-pool-deck]').forEach(btn=>{
+    btn.onclick = () => {
+      const i = Number(btn.dataset.poolDeck);
+      if (i>0){ [P.deck[i-1],P.deck[i]] = [P.deck[i],P.deck[i-1]];
+        slog('pool-deck-reorder', { deck:P.deck.slice() }); }
+      P.selected = Math.max(0,i-1);
+      poolRenderShop();
+    };
+  });
+  const box = $('pool-shop-items'); box.innerHTML = '';
+  const card = (html, onclick, disabled, cls='r-common') => {
+    const btn = document.createElement('button');
+    btn.className = 'card '+cls; btn.innerHTML = html; btn.disabled = !!disabled;
+    btn.onclick = onclick; box.appendChild(btn); return btn;
+  };
+  for (const item of P.shop){
+    if (item.kind==='orb'){
+      const d = findDef(item.id), owned = G.orbsOwned[item.id]||0;
+      const full = !owned && P.deck.length>=8;
+      card(`<div class="cname">${ELEMENTS[d.tags.element].glyph} ${d.name}${owned?` lv${owned}→${owned+1}`:' — new ball'}</div>
+        <div class="ctags">ball for your rack/deck · ${d.rarity} ${'◆'.repeat(RARITY_PIPS[d.rarity]||1)} · ${d.family?FAMILIES[d.family].name:'generic'} · ${d.tags.element} · ${d.tags.behavior}</div>
+        <div>${owned?levelDeltaText(d,owned+1):d.desc}</div>
+        <div class="ctags">${item.sold?'sold':full?'deck full (8) — cocktail to free a slot':`¤${item.price}`}</div>`,
+        ()=>poolBuy(item), item.sold || full || P.currency<item.price, 'r-'+d.rarity);
+    } else if (item.kind==='snack'){
+      const d = findDef(item.id), owned = G.picks.find(p=>p.id===item.id)?.lvl||0;
+      card(`<div class="cname">🍬 ${d.name}${owned?` lv${owned}→${owned+1}`:''}</div>
+        <div class="ctags">snack passive · ${d.rarity} · ${d.tags.element}</div>
+        <div>${owned?levelDeltaText(d,owned+1):d.desc}</div>
+        <div class="ctags">${item.sold?'sold':`¤${item.price}`}</div>`,
+        ()=>poolBuy(item), item.sold || P.currency<item.price, 'r-'+d.rarity);
+    } else if (item.kind==='buff'){
+      const b = POOL_BUFFS.find(x=>x.id===item.id);
+      card(`<div class="cname">${b.glyph} ${b.name}</div>
+        <div class="ctags">power-up · next rack</div><div>${b.desc}</div>
+        <div class="ctags">${item.sold?'sold':`¤${item.price}`}</div>`,
+        ()=>poolBuy(item), item.sold || P.currency<item.price, 'r-rare');
+    } else if (item.kind==='repair'){
+      card(`<div class="cname">✚ firewall repair</div><div class="ctags">service</div>
+        <div>repair 35 firewall hp</div><div class="ctags">${item.sold?'sold':`¤${item.price}`}</div>`,
+        ()=>poolBuy(item), item.sold || P.currency<item.price || G.fw>=G.fwMax, 'r-uncommon');
+    } else if (item.kind==='armor'){
+      card(`<div class="cname">⬡ armor plate</div><div class="ctags">service</div>
+        <div>+30 armor now</div><div class="ctags">${item.sold?'sold':`¤${item.price}`}</div>`,
+        ()=>poolBuy(item), item.sold || P.currency<item.price, 'r-uncommon');
+    }
+  }
+  // cocktail fusion service (feel borrow): fuse two balls, both effects
+  // kept, each component level halved separately.
+  const cocktailCost = 18;
+  if (P.deck.length>=2){
+    if (!P.cocktailFirst){
+      card(`<div class="cname">🍸 cocktail fusion — ¤${cocktailCost}</div>
+        <div class="ctags">service · halves each level separately</div>
+        <div>fuse two deck balls into one: both effects kept, component levels halved (lv5+lv3 → lv3+lv2 halves), deck slot freed. pick the first ball.</div>`,
+        ()=>{ P.cocktailStage='first'; poolRenderShop(); },
+        P.currency<cocktailCost, 'r-epic');
+    }
+    if (P.cocktailStage){
+      for (const id of P.deck){
+        if (id===P.cocktailFirst) continue;
+        const d = findDef(id), lvl = G.orbsOwned[id]||1;
+        const recipe = P.cocktailFirst
+          ? FUSIONS.find(f=>f.parents.includes(P.cocktailFirst)&&f.parents.includes(id)) : null;
+        card(`<div class="cname">🍸 ${d.name} lv${lvl} → half lv${Math.ceil(lvl/2)}</div>
+          <div class="ctags">${P.cocktailFirst?'second ingredient':'first ingredient'}${recipe?` · authored: ${recipe.name}`:''}</div>`,
+          ()=>{
+            if (!P.cocktailFirst){ P.cocktailFirst=id; poolRenderShop(); }
+            else poolCocktail(P.cocktailFirst, id, cocktailCost);
+          }, false, 'r-epic');
+      }
+      card(`<div class="cname">↩ cancel cocktail</div>`,
+        ()=>{ P.cocktailFirst=null; P.cocktailStage=null; poolRenderShop(); }, false);
+    }
+  }
+  $('btn-pool-reroll').textContent = `↻ reroll shop (¤${P.rerollCost})`;
+  $('btn-pool-reroll').disabled = P.currency<P.rerollCost;
+  $('btn-pool-next').textContent = `▶ rack ${P.rack+1}${(P.rack+1)%5===0?' (boss)':''}`;
+}
+function poolBuy(item){
+  const P = G.pool;
+  if (item.sold || P.currency<item.price) return false;
+  P.currency -= item.price; item.sold = true;
+  slog('pool-buy', { kind:item.kind, id:item.id, price:item.price, currency:P.currency });
+  replayInput('pool-buy', { kind:item.kind, id:item.id });
+  if (item.kind==='orb'){
+    const was = G.orbsOwned[item.id]||0;
+    G.orbsOwned[item.id] = was+1;
+    if (!was) P.deck.push(item.id);
+    const def = findDef(item.id);
+    checkSets();
+    if (maybeEvolution(def, G.orbsOwned[item.id])){
+      G.pool.afterLevelupShop = true; G.levelup = true; renderEvolution(); return true;
+    }
+  } else if (item.kind==='snack'){
+    const def = findDef(item.id);
+    const owned = G.picks.find(p=>p.id===item.id);
+    if (owned) owned.lvl++;
+    else G.picks.push({ id:item.id, lvl:1, curses:item.curses||[] });
+    rebuildStats(); checkSets();
+    const lvl = G.picks.find(p=>p.id===item.id).lvl;
+    if (maybeEvolution(def, lvl)){
+      G.pool.afterLevelupShop = true; G.levelup = true; renderEvolution(); return true;
+    }
+  } else if (item.kind==='buff'){
+    P.buffs[item.id] = true;
+  } else if (item.kind==='repair'){
+    gainFw(35);
+  } else if (item.kind==='armor'){
+    gainArmor(30);
+  }
+  rebuildStats(); checkSets();
+  poolRenderShop(); updateHud();
+  return true;
+}
+function poolCocktail(aId, bId, cost){
+  const P = G.pool;
+  if (P.currency<cost || aId===bId) return false;
+  const aLvl = G.orbsOwned[aId]||1, bLvl = G.orbsOwned[bId]||1;
+  const offer = fusionOffer(aId, bId, null);
+  if (!offer) return false;
+  P.currency -= cost;
+  const def = offer.def;
+  // cocktail halves: each component level halved separately, both
+  // effects kept. result level = higher half; damage blends halves.
+  def.cocktailLevels = { [aId]:Math.ceil(aLvl/2), [bId]:Math.ceil(bLvl/2) };
+  const aMods = orbLevelMods(findDef(aId), def.cocktailLevels[aId]);
+  const bMods = orbLevelMods(findDef(bId), def.cocktailLevels[bId]);
+  def.cocktailDmgMul = Math.sqrt(aMods.dmgMul*bMods.dmgMul);
+  def.dmg = Math.round(def.dmg * def.cocktailDmgMul * 10)/10;
+  def.desc += ` cocktail halves: ${findDef(aId).name} lv${def.cocktailLevels[aId]} + ${findDef(bId).name} lv${def.cocktailLevels[bId]}.`;
+  const pos = Math.min(P.deck.indexOf(aId), P.deck.indexOf(bId));
+  applyFusion(offer);
+  G.orbsOwned[def.id] = Math.max(def.cocktailLevels[aId], def.cocktailLevels[bId]);
+  P.deck = P.deck.filter(id=>id!==aId && id!==bId);
+  P.deck.splice(Math.max(0,pos), 0, def.id);
+  P.selected = Math.max(0,pos);
+  P.cocktailFirst = null; P.cocktailStage = null;
+  slog('pool-cocktail', { id:def.id, parents:[aId,bId],
+    halves:def.cocktailLevels, cost, currency:P.currency });
+  replayInput('pool-cocktail', { parents:[aId,bId] });
+  banner(`🍸 cocktail: ${def.name} (halves lv${def.cocktailLevels[aId]}+lv${def.cocktailLevels[bId]})`);
+  rebuildStats(); checkSets();
+  poolRenderShop(); updateHud();
+  return true;
+}
+function poolEnd(won){
+  const P = G.pool;
+  G.ended = true; P.phase = 'over';
+  slog('pool-end', { rack:P.rack, score:P.score, currency:P.currency,
+    earned:P.earned, pocketed:P.pocketed, killed:P.killed, shots:P.shots });
+  $('pool-controls').classList.add('hidden');
+  $('end-title').textContent = won ? 'pool: rack cleared' : 'segmentation fault (core dumped)';
+  $('crashdump').textContent =
+`mode: pool (prototype)
+seed: ${G.seed} · traits: ${seedTraits(G.seed).labels.join(', ')}
+ending: firewall breached on rack ${P.rack}
+score: ${P.score}   shots: ${P.shots}   best combo: ×${P.comboBest}
+pocketed: ${P.pocketed}   defeated by damage: ${P.killed}   breached: ${P.breached}
+currency: ¤${P.currency} held · ¤${P.earned} earned (pockets + kills pay)
+deck: ${P.deck.map(id=>`${findDef(id).name} lv${G.orbsOwned[id]||1}`).join(' → ')}
+passives: ${G.picks.map(p=>`${findDef(p.id).name} lv${p.lvl}`).join(', ')||'none'}`;
+  show('screen-end'); $('hud').classList.add('hidden');
+}
+function poolSyncControls(){
+  const P = G?.pool; if (!P) return;
+  const def = poolSelectedDef();
+  $('pool-status').textContent =
+    `rack ${P.rack}${P.rack%5===0?' ☠ boss':''} · ¤${P.currency} · score ${P.score} · ` +
+    `${G.enemies.filter(e=>!e.dead).length} horde · shot ${P.rackShots+1} · ` +
+    `${def?def.name+' lv'+(G.orbsOwned[def.id]||1):'no orb'} · adj ×${poolAdjacency().mul.toFixed(2)}`;
+  $('pool-deck').innerHTML = poolDeckChipsHTML(true);
+  $('pool-deck').querySelectorAll('[data-pool-deck]').forEach(btn=>{
+    btn.onclick = () => { P.selected = Number(btn.dataset.poolDeck); poolSyncControls(); };
+  });
+  $('pool-power').value = Math.round(P.power*100);
+  $('pool-spin').value = Math.round(P.spin*100);
+  $('btn-pool-strike').disabled = P.phase!=='aim';
+  $('btn-pool-strike').textContent = P.phase==='rolling' ? 'rolling…' : '⬢ strike';
+}
+function poolAimLine(){
+  // generous aim line: ray to first body/rail, ghost contact, deflection
+  const P = G.pool, cue = poolCuePos(), def = poolSelectedDef();
+  if (!def) return null;
+  const dx = Math.cos(P.aim), dy = Math.sin(P.aim);
+  const t = poolTable();
+  let bestT = 1400, hit = null;
+  for (const en of G.enemies){
+    if (en.dead) continue;
+    const ox = en.x-cue.x, oy = en.y-cue.y;
+    const proj = ox*dx+oy*dy;
+    if (proj<0) continue;
+    const perp2 = ox*ox+oy*oy-proj*proj;
+    const rr = en.r+11;
+    if (perp2>rr*rr) continue;
+    const tt = proj-Math.sqrt(Math.max(0,rr*rr-perp2));
+    if (tt<bestT){ bestT=tt; hit=en; }
+  }
+  const railT = Math.min(
+    dx>0.01?(t.right-cue.x)/dx:dx<-0.01?(t.left-cue.x)/dx:1e9,
+    dy>0.01?(t.bottom-cue.y)/dy:dy<-0.01?(t.top-cue.y)/dy:1e9);
+  if (railT<bestT){ bestT=railT; hit=null; }
+  return { cue, dx, dy, t:bestT, hit,
+    x:cue.x+dx*bestT, y:cue.y+dy*bestT };
+}
+function renderPool(){
+  const P = G.pool, t = poolTable(), th = currentTheme();
+  // table felt + rails + firewall rail
+  ctx.fillStyle = 'rgba(10,26,22,0.88)';
+  ctx.fillRect(t.left-14,t.top-14,t.w+28,t.h+28);
+  ctx.strokeStyle = elColor('shield'); ctx.lineWidth = 4;
+  ctx.strokeRect(t.left-14,t.top-14,t.w+28,t.h+28);
+  ctx.fillStyle = G.fwFlash>0 ? '#ff3b30' : elColor('shield');
+  ctx.fillRect(t.left-14,t.top-18,t.w+28,4);
+  ctx.font='11px monospace'; ctx.textAlign='center'; ctx.fillStyle=elColor('shield');
+  ctx.fillText(`⬡ firewall rail ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}`, t.cx, t.top-24);
+  // pockets with multipliers + magnetism radius hint
+  for (const p of POOL_POCKETS){
+    const pk = poolPocketPos(p);
+    ctx.strokeStyle='rgba(255,210,77,0.35)'; ctx.lineWidth=1.5; ctx.setLineDash([4,6]);
+    ctx.beginPath(); ctx.arc(pk.x,pk.y,P.buffs.magnet?92:62,0,7); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='#02040a'; ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(pk.x,pk.y,pk.r,0,7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#ffd24d'; ctx.font='bold 13px monospace';
+    ctx.fillText(pk.label,pk.x,pk.y+4);
+  }
+  // pegs
+  for (const pg of P.pegs){
+    ctx.fillStyle = pg.solid ? '#d7e3f4' : 'rgba(215,227,244,0.35)';
+    ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(pg.x,pg.y,pg.r,0,7); ctx.fill(); ctx.stroke();
+    if (pg.charge){ ctx.fillStyle='#ffe14d'; ctx.font='bold 10px monospace';
+      ctx.fillText('⚡'.repeat(pg.charge),pg.x,pg.y-pg.r-4); }
+  }
+  // aim line + ghost + deflection (generous, Ultrapool feel)
+  if (P.phase==='aim'){
+    const aim = poolAimLine();
+    if (aim){
+      ctx.strokeStyle='rgba(255,255,255,0.85)'; ctx.lineWidth=2; ctx.setLineDash([7,6]);
+      ctx.beginPath(); ctx.moveTo(aim.cue.x,aim.cue.y); ctx.lineTo(aim.x,aim.y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(aim.x,aim.y,11,0,7); ctx.stroke();
+      if (aim.hit){
+        const en=aim.hit;
+        const nx=(en.x-aim.x), ny=(en.y-aim.y), d=Math.hypot(nx,ny)||1;
+        ctx.strokeStyle=elColor(en.affinity); ctx.setLineDash([4,5]);
+        ctx.beginPath(); ctx.moveTo(en.x,en.y);
+        ctx.lineTo(en.x+nx/d*74,en.y+ny/d*74); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle='#ffd24d'; ctx.font='bold 11px monospace';
+        ctx.fillText(`${en.def.name} ¤${en.value}`,en.x,en.y-en.r-18);
+      }
+      // cue ball preview with spin marker
+      const def = poolSelectedDef();
+      drawShape(ELEMENTS[def.tags.element].shape, aim.cue.x, aim.cue.y, 12,
+        elColor(def.tags.element), '#fff');
+      ctx.fillStyle='#0a0e14'; ctx.font='bold 12px monospace';
+      ctx.fillText(elGlyph(def.tags.element),aim.cue.x,aim.cue.y+4);
+      if (P.spin){
+        ctx.fillStyle='#ffd24d'; ctx.font='bold 12px monospace';
+        ctx.fillText(P.spin<0?'↺ spin':'spin ↻',aim.cue.x,aim.cue.y+30);
+      }
+    }
+  }
+  // horde rack balls: shape by type, glyph+value, hp arc, status badges
+  for (const en of G.enemies){
+    if (en.dead) continue;
+    const col = elColor(en.affinity);
+    drawShape(en.def.shape||'blob', en.x, en.y, en.r,
+      en.flash>0?'#ffffff':col, en.boss?'#ffd24d':'#0a0e14');
+    if (en.boss){ ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+6,0,7); ctx.stroke(); }
+    ctx.fillStyle='#0a0e14'; ctx.font=`bold ${Math.max(11,en.r)}px monospace`;
+    ctx.fillText(elGlyph(en.affinity),en.x,en.y+4);
+    ctx.strokeStyle='#9fe8c1'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(en.x,en.y,en.r+3,-Math.PI/2,
+      -Math.PI/2+Math.PI*2*clamp(en.hp/en.maxHp,0,1)); ctx.stroke();
+    ctx.fillStyle='#ffd24d'; ctx.font='bold 10px monospace';
+    ctx.fillText(`¤${en.value}`,en.x,en.y+en.r+13);
+    const badges = [en.burn>0?'🜂':'',en.venom>0?'☠':'',en.slow>0?'❄':'',
+      en.curseStacks?`☾×${en.curseStacks}`:'',en.armor>0?'⬡':''].filter(Boolean).join(' ');
+    if (badges){ ctx.fillStyle='#fff'; ctx.font='bold 11px monospace';
+      ctx.fillText(badges,en.x,en.y-en.r-8); }
+    if (en.name){ ctx.fillStyle='#ffd24d'; ctx.font='bold 12px monospace';
+      ctx.fillText(en.name,en.x,en.y-en.r-22); }
+  }
+  // cue volley balls + trails
+  for (const b of P.balls){
+    if (b.dead) continue;
+    ctx.strokeStyle=elColor(b.def.tags.element); ctx.globalAlpha=0.55; ctx.lineWidth=2;
+    ctx.beginPath();
+    b.trail.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+    ctx.stroke(); ctx.globalAlpha=1;
+    const els = b.def.elements||[b.def.tags.element];
+    drawShape(ELEMENTS[els[0]].shape,b.x,b.y,b.r,elColor(els[0]),'#fff');
+    ctx.fillStyle='#0a0e14'; ctx.font='bold 11px monospace';
+    ctx.fillText(els.map(e=>elGlyph(e)).join(''),b.x,b.y+4);
+  }
+  // fx + texts
+  for (const p of G.particles){
+    if (p.kind==='arc'){
+      ctx.strokeStyle=elColor(p.element); ctx.globalAlpha=clamp(p.life/p.max,0,1);
+      ctx.lineWidth=2.5; ctx.beginPath(); ctx.moveTo(p.x,p.y);
+      ctx.lineTo((p.x+p.tx)/2+(eHash(p.x+p.y)-0.5)*22,(p.y+p.ty)/2+(eHash(p.y)-0.5)*22);
+      ctx.lineTo(p.tx,p.ty); ctx.stroke(); ctx.globalAlpha=1;
+    } else if (p.kind==='spark'){
+      ctx.fillStyle=elColor(p.element); ctx.globalAlpha=clamp(p.life/p.max,0,1);
+      ctx.fillRect(p.x-2,p.y-2,4,4); ctx.globalAlpha=1;
+    }
+  }
+  for (const fx of G.burstsFx){
+    const k = clamp(fx.t/fx.dur,0,1), r = settings.reduced?fx.r:fx.r*Math.min(1,k*3);
+    ctx.strokeStyle=elColor(fx.element); ctx.globalAlpha=1-k; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(fx.x,fx.y,r,0,7); ctx.stroke(); ctx.globalAlpha=1;
+  }
+  for (const fx of G.popsFx){
+    const k = clamp(fx.t/fx.dur,0,1);
+    ctx.fillStyle=elColor(fx.element); ctx.globalAlpha=1-k;
+    ctx.font='bold 22px monospace'; ctx.fillText(fx.glyph,fx.x,fx.y-k*18);
+    ctx.globalAlpha=1;
+  }
+  for (const tx of G.texts){
+    ctx.globalAlpha=clamp(tx.life/0.8,0,1);
+    ctx.fillStyle=tx.color; ctx.font=`bold ${tx.big?17:13}px monospace`;
+    ctx.lineWidth=3; ctx.strokeStyle='rgba(5,8,13,0.9)';
+    ctx.strokeText(tx.str,tx.x,tx.y); ctx.fillText(tx.str,tx.x,tx.y);
+    ctx.globalAlpha=1;
+  }
+  if (P.combo>=3){
+    ctx.fillStyle='#ffd24d'; ctx.font='bold 24px monospace';
+    ctx.fillText(`✳ ×${P.combo} combo`,t.cx,t.top+34);
+  }
+}
+
+
 // ---------- ui ----------
-const SCREENS = ['screen-start','screen-levelup','screen-pause','screen-end','screen-codex','screen-settings','screen-tuning','screen-replay'];
+const SCREENS = ['screen-start','screen-levelup','screen-pause','screen-end','screen-codex','screen-settings','screen-tuning','screen-replay','screen-pool-shop'];
 let backTo = 'screen-start';
 function show(id){
   for (const s of SCREENS) $(s).classList.toggle('hidden', s!==id);
@@ -4898,6 +5913,22 @@ function show(id){
 function hideScreens(){ for (const s of SCREENS) $(s).classList.add('hidden'); }
 function updateHud(){
   if (RESIM || !G) return;
+  if (G.mode==='pool'){
+    const P=G.pool;
+    $('timer').textContent = `rack ${P.rack}`;
+    $('phase').textContent = P.phase==='shop' ? 'shop' : P.phase==='rolling' ? 'rolling' : 'aim · strike';
+    $('xpfill').style.width = clamp(G.xp/G.xpNext*100,0,100)+'%';
+    $('xplabel').textContent = `lv ${G.level} · score ${P.score}`;
+    $('fwfill').style.width = clamp(G.fw/G.fwMax*100,0,100)+'%';
+    $('armorfill').style.width = clamp(G.armor/Math.max(1,S.armorCap)*100,0,100)+'%';
+    $('fwlabel').textContent = `⬡ ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}`;
+    $('kills').textContent = `¤${P.currency} · pocketed ${P.pocketed} · killed ${P.killed}`;
+    $('families').classList.remove('hidden');
+    $('families').textContent = `deck adj ×${poolAdjacency().mul.toFixed(2)}`;
+    $('curses').textContent = P.combo>=3?`✳ combo ×${P.combo}`:'';
+    $('setbonus').textContent = Object.keys(G.setsActive).join(' · ');
+    return;
+  }
   $('timer').textContent = fmtTime(G.t);
   $('phase').textContent = PHASES[G.phaseIdx].name;
   $('xpfill').style.width = clamp(G.xp/G.xpNext*100,0,100)+'%';
@@ -5154,6 +6185,8 @@ const HINTS = [
 ];
 function startGame(resume){
   newRun(resume);
+  G.mode = 'pachinko';
+  $('pool-controls').classList.add('hidden');
   slog('run-start', { seed:RP.seed, seedTraits:seedTraits(RP.seed).labels, build:BUILD, resumed:!!resume,
     settings:Object.assign({}, settings), tuning:Object.assign({}, tuning) });
   hideScreens(); $('hud').classList.remove('hidden');
@@ -5166,10 +6199,11 @@ function startGame(resume){
   }
 }
 $('btn-start').onclick = () => { initAudio(); store.del('save'); startGame(null); };
+$('btn-pool').onclick = () => { initAudio(); startPool(); };
 $('btn-daily').onclick = () => { initAudio(); startDaily(); };
 $('btn-resume').onclick = () => startGame(loadSave());
-$('btn-again').onclick = () => startGame(null);
-$('btn-end-home').onclick = () => { G=null; refreshStart(); show('screen-start'); };
+$('btn-again').onclick = () => G?.mode==='pool' ? startPool() : startGame(null);
+$('btn-end-home').onclick = () => { G=null; $('pool-controls').classList.add('hidden'); refreshStart(); show('screen-start'); };
 $('btn-pause').onclick = pauseGame;
 $('btn-pause-replay').onclick = () => openReplay('screen-pause');
 $('btn-end-replay').onclick = () => openReplay('screen-end');
@@ -5205,11 +6239,13 @@ $('replay-scrub').addEventListener('input', e=>{
   syncReplayControls();
 });
 $('btn-unpause').onclick = () => { G.paused=false; replayInput('resume'); slog('resume'); hideScreens(); };
-$('btn-quit').onclick = () => { saveRun(); G=null; $('hud').classList.add('hidden'); refreshStart(); show('screen-start'); };
+$('btn-quit').onclick = () => { saveRun(); G=null; $('hud').classList.add('hidden'); $('pool-controls').classList.add('hidden'); refreshStart(); show('screen-start'); };
 function pauseGame(){
   if (!G || G.ended || G.levelup) return;
   G.paused = true; replayInput('pause'); slog('pause'); replaySnapshot(); saveRun();
-  $('pause-stats').textContent = `${fmtTime(G.t)} · level ${G.level} · kills ${G.kills} · firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)} · seed ${G.seed} (${seedTraits(G.seed).labels.join(', ')})`;
+  $('pause-stats').textContent = G.mode==='pool'
+    ? `pool rack ${G.pool.rack} · score ${G.pool.score} · ¤${G.pool.currency} · pocketed ${G.pool.pocketed} · killed ${G.pool.killed} · seed ${G.seed} (${seedTraits(G.seed).labels.join(', ')})`
+    : `${fmtTime(G.t)} · level ${G.level} · kills ${G.kills} · firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)} · seed ${G.seed} (${seedTraits(G.seed).labels.join(', ')})`;
   renderPauseBuild();
   show('screen-pause');
 }
@@ -5391,6 +6427,16 @@ canvas.addEventListener('pointerdown', e=>{ initAudio(); trackPointer(e, true);
 canvas.addEventListener('pointermove', e=>{
   if (!G) return;
   trackPointer(e, true); // finger sweep collects xp; mouse hover too
+  if (G.mode==='pool' && G.pool.phase==='aim' && (drag || e.pointerType==='mouse')){
+    const cue = poolCuePos();
+    const px = G.pointer.x*W, py = G.pointer.y*H;
+    if (Math.hypot(px-cue.x,py-cue.y)>18){
+      G.pool.aim = Math.atan2(py-cue.y, px-cue.x);
+      if (drag) G.pool.power = clamp(Math.hypot(px-cue.x,py-cue.y)/340, 0.15, 1);
+      poolSyncControls();
+    }
+    return;
+  }
   if (drag){
     const nx = clamp(drag.startX + (e.clientX-drag.x)/W*1.6, 0.04, 0.96);
     G.launcherVX = (nx-G.launcherX)*W*8; G.launcherX = nx;
@@ -5407,18 +6453,59 @@ addEventListener('keydown', e=>{
   keys[e.key.toLowerCase()] = true;
   if (G?.ending && G.ending.t>0.8 && (e.key===' '||e.key==='Enter')){ endRun(G.ending.ult); return; }
   if (RV.open && e.key==='Escape'){ closeReplay(); return; }
+  if (G?.mode==='pool' && G.pool.phase==='aim' && !G.levelup){
+    if (e.key===' '||e.key==='Enter'){ e.preventDefault(); poolStrike(); return; }
+    if (e.key==='Tab'){ e.preventDefault();
+      G.pool.selected=(G.pool.selected+1)%G.pool.deck.length; poolSyncControls(); return; }
+    if (e.key==='ArrowLeft'||e.key.toLowerCase()==='a') G.pool.aim-=0.045;
+    if (e.key==='ArrowRight'||e.key.toLowerCase()==='d') G.pool.aim+=0.045;
+    if (e.key==='ArrowUp'||e.key.toLowerCase()==='w') G.pool.power=clamp(G.pool.power+0.04,0.15,1);
+    if (e.key==='ArrowDown'||e.key.toLowerCase()==='s') G.pool.power=clamp(G.pool.power-0.04,0.15,1);
+    if (e.key.toLowerCase()==='q') G.pool.spin=clamp(G.pool.spin-0.1,-1,1);
+    if (e.key.toLowerCase()==='e') G.pool.spin=clamp(G.pool.spin+0.1,-1,1);
+    poolSyncControls();
+  }
   if (e.key==='Escape' || e.key.toLowerCase()==='p') G?.paused ? $('btn-unpause').click() : pauseGame();
   if (e.key.toLowerCase()==='t') $('btn-tune').click();
 });
 addEventListener('keyup', e=>keys[e.key.toLowerCase()]=false);
 function pollKeys(dt){
-  if (!G) return;
+  if (!G || G.mode==='pool') return;
   let dir = 0;
   if (keys['arrowleft']||keys['a']) dir-=1;
   if (keys['arrowright']||keys['d']) dir+=1;
   if (dir){ G.launcherX = clamp(G.launcherX + dir*dt*0.85, 0.04, 0.96); G.launcherVX = dir*220; }
   else G.launcherVX *= 0.8;
 }
+
+// ---------- pool controls wiring ----------
+$('pool-power').addEventListener('input', e=>{
+  if (G?.mode==='pool'){ G.pool.power = Number(e.target.value)/100; poolSyncControls(); }
+});
+$('pool-spin').addEventListener('input', e=>{
+  if (G?.mode==='pool'){ G.pool.spin = Number(e.target.value)/100; poolSyncControls(); }
+});
+$('btn-pool-strike').onclick = () => { initAudio(); poolStrike(); };
+$('btn-pool-orb').onclick = () => {
+  if (G?.mode!=='pool') return;
+  G.pool.selected = (G.pool.selected+1)%G.pool.deck.length; poolSyncControls();
+};
+$('btn-pool-home').onclick = () => {
+  G=null; $('hud').classList.add('hidden'); $('pool-controls').classList.add('hidden');
+  refreshStart(); show('screen-start');
+};
+$('btn-pool-reroll').onclick = () => {
+  const P=G?.pool; if (!P || P.currency<P.rerollCost) return;
+  P.currency -= P.rerollCost; P.rerollCost += 4; P.shop = poolShopRoll();
+  slog('pool-shop-reroll', { cost:P.rerollCost-4, currency:P.currency });
+  poolRenderShop(); updateHud();
+};
+$('btn-pool-next').onclick = () => {
+  if (G?.mode!=='pool') return;
+  hideScreens(); $('pool-controls').classList.remove('hidden');
+  G.pool.shop = null;
+  poolNextRack();
+};
 
 // ---------- seed select / share + replay import (oz round 21) ----------
 function refreshSeedUi(){
@@ -5540,4 +6627,7 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   gainXp, xpMultiplierNow, renderXpOrbs, saveRun, loadSave, rollOffers,
   levelCapFor, atLevelCap, offerPool, maybeEvolution, applyEvolution, renderEvolution, traits:()=>G?.traits,
   makeFusedDef, eligibleFusions, fusionOffer, applyFusion, hasEffect, snapshotState, restoreSnapshot,
-  openFusionChoice, applyFusionChoice, renderFusionChoice, collectPowerup, powerupTick, applyRandomLevelups };
+  openFusionChoice, applyFusionChoice, renderFusionChoice, collectPowerup, powerupTick, applyRandomLevelups,
+  startPool, poolStrike, poolUpdate, poolSettleShot, poolNextRack, poolOpenShop, poolBuy,
+  poolCocktail, poolDefeatEnemy, poolDamageEnemy, poolPocketCheck, poolTable, poolPocketPos,
+  poolAdjacency, poolAimLine, poolRackLayout, renderPool, poolSyncControls };

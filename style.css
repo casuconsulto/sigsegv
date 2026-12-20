@@ -162,3 +162,26 @@ body[data-theme="thermal"] h1 { text-shadow:3px 0 0 rgba(255,92,57,.55), -3px 0 
 #btn-nuke:disabled { opacity:.45; }
 #nuke-confirm p { margin:0; }
 #nuke-dump { margin:0; white-space:pre-wrap; color:var(--danger); font-size:13px; line-height:1.6; }
+
+/* pool mode prototype (round 33): move-economy table controls + shop.
+   controls are an overlay panel; canvas drag aims behind/above it. */
+#pool-controls { position:absolute; left:8px; right:8px; bottom:calc(8px + env(safe-area-inset-bottom));
+  z-index:4; background:rgba(13,20,32,.94); border:1px solid var(--line); border-radius:14px;
+  padding:8px 10px; display:flex; flex-direction:column; gap:6px; }
+#pool-status { font-size:13px; font-weight:700; color:var(--accent2); text-align:center;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#pool-deck, #pool-shop-deck { display:flex; gap:5px; justify-content:center; flex-wrap:wrap; }
+.pool-chip { min-height:34px; padding:5px 8px; font-size:12px; border-radius:999px; }
+.pool-chip.selected { border-color:var(--accent); color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+.pool-chip .adj { color:var(--accent2); font-weight:700; }
+.pool-sliders { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.pool-sliders label { width:auto; font-size:12px; gap:2px; }
+.pool-sliders input { padding:2px; }
+.pool-actions { flex-wrap:nowrap; }
+.pool-actions button { flex:1 1 0; min-width:0; min-height:46px; padding:8px 6px; }
+#pool-controls p { text-align:center; }
+#screen-pool-shop { justify-content:flex-start; gap:8px; overflow:hidden;
+  padding:calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom)); }
+#pool-shop-items { display:flex; flex-direction:column; gap:8px; width:100%; max-width:440px;
+  flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:2px; }
+#pool-shop-items .card:disabled { opacity:.45; }
