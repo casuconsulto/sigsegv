@@ -1,0 +1,17 @@
+{
+  "embed": {
+    "web": true,
+    "identity": {
+      "title": "sigsegv \u2014 hold the firewall",
+      "description": "glitch horde climbing a firewall. steer the launcher, bounce orbs through the horde, discover endings.",
+      "canonical_url": "https://sigsegv.casuconsulto.click/",
+      "image": "https://sigsegv.casuconsulto.click/og-image.png",
+      "image_alt": "sigsegv \u2014 hold the firewall title card",
+      "twitter_card": "summary_large_image",
+      "theme_color": "#0a0e14",
+      "favicon": "icon.svg",
+      "manifest": "manifest.webmanifest"
+    },
+    "image_asset": "og-image.png"
+  }
+}
