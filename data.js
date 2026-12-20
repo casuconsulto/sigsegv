@@ -1002,7 +1002,8 @@ const ORB_TWISTS = {
   sprout:    ['split sprouts root harder','+1 hit, bigger sprout','throws 2 sprouts per fire','splits into 3'],
 };
 // authored fusions (oz 2026-12-19): named recipes, codex hints ???.
-// generic fusion: any two lv3+ orbs stack effects, hybrid element.
+// generic fusion: any two MAX-level (lv5) orbs stack effects, hybrid
+// element. via rare fusion bubble choice, never a level-up card.
 const FUSIONS = [
   { id:'thermalshock', name:'thermal shock', parents:['searingorb','glacier'], element:'fire',
     desc:'burning aura meets chill aura: enemies shatter between temperatures', bonus:{dmgMul:1.25} },

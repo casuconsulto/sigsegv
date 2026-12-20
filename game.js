@@ -200,7 +200,7 @@ function baseStats(){
     crowdScale:0, crowdCap:0, crowdSize:false,
     attuneStatus:0, attuneDmg:0, attuneSecond:false,
     loadedDice:false, diceReroll:false, diceDmg:0, diceRepair:false, diceLuckPer:0,
-    magnetRadius:0, magnetPull:1, collectRadius:46, gcSweepPct:0, gcSweepPeriod:0, gcValueMul:1 };
+    magnetRadius:0, magnetPull:1, collectRadius:58, gcSweepPct:0, gcSweepPeriod:0, gcValueMul:1 };
 }
 function newRun(resume){
   G = {
@@ -222,7 +222,8 @@ function newRun(resume){
     combo:0, comboTimer:0, comboBest:0, comboHalveAt:-9,
     powerups:[], activePower:{}, powerNext:40, hordeBuffUntil:0, showerQueue:0, showerTimer:0,
     xpOrbs:[], xpFlyers:[], pointer:{x:0.5,y:0.5,active:false}, gcSweepX:-1, gcSweepPrevX:-1,
-    traits:{}, evoPending:null, customOrbs:{}, fusedParents:[],
+    traits:{}, evoPending:null, evoQueue:[], customOrbs:{}, fusedParents:[],
+    fusionChoice:null, fusionNext:75,
   };
   G.seed = pendingSeed!=null ? pendingSeed>>>0 : (Math.random()*4294967296)>>>0;
   pendingSeed = null;
@@ -500,8 +501,11 @@ function applyResimInput(inp){
   else if (inp.type==='tuning' && inp.key in TUNING_DEFAULTS) tuning[inp.key] = inp.value;
   else if (inp.type==='evo'){
     if (G.evoPending) applyEvolution(inp.trait);
+    if (G.evoPending){ renderEvolution(); return; }
     G.levelup = false;
     if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
+  } else if (inp.type==='fusion-choice'){
+    applyFusionChoice(inp);
   }
 }
 function resimStep(){
@@ -770,7 +774,7 @@ function drawReplay(){
 // summaries. Bounded (cap + truncation counter), negligible perf (pushes
 // only). Export .json / .log / clipboard from pause + crashdump; the debug
 // bundle button packages this + the replay JSON together.
-const BUILD = 'sigsegv round 21 (shrapnel volley + replay resim + seed traits)';
+const BUILD = 'sigsegv round 31 (xp drift-to-you + ball-x-pit fusion bubble)';
 let SL = null;
 function sessionLogReset(){
   SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
@@ -940,9 +944,10 @@ function elementPoints(){
   const pts = {};
   for (const [id,lvl] of Object.entries(G.orbsOwned)){
     const def = findDef(id); if (!def) continue;
-    if (def.elements?.length===2 && def.elements[0]!==def.elements[1]){
-      const half = (2 + (lvl-1)) / 2;
-      for (const el of def.elements) pts[el] = (pts[el]||0) + half;
+    if (def.elements?.length>=2){
+      // hybrid split across every accumulated element (re-fusion: 3+)
+      const share = (2 + (lvl-1)) / def.elements.length;
+      for (const el of def.elements) pts[el] = (pts[el]||0) + share;
       continue;
     }
     pts[def.tags.element] = (pts[def.tags.element]||0) + 2 + (lvl-1);
@@ -1076,8 +1081,11 @@ function offerPool(){
 
 // ---------- fusions (oz 2026-12-19) ----------
 // authored recipes = named special orbs, codex hints ???. generic: any
-// two lv3+ orbs fuse, effects stack, hybrid element (points split).
-// consumes both parents, frees a slot, rarity = higher parent +1.
+// two MAX-level (lv5) orbs fuse, effects stack, hybrid element (points
+// split). fusion is NOT a level-up offer (Ball x Pit): a rare fusion
+// bubble offers random level-ups OR fusing two lv5 orbs; a fused orb at
+// lv5 can fuse again (triple hybrid, glyphs accumulate). consumes both
+// parents, frees a slot, rarity = higher parent +1.
 const RARITY_ORDER = ['common','uncommon','rare','epic','legendary','mythic'];
 function makeFusedDef(aId, bId, recipeId){
   const a = findDef(aId), b = findDef(bId);
@@ -1091,12 +1099,16 @@ function makeFusedDef(aId, bId, recipeId){
   const behavior = behaviorPrio.find(x=>a.tags.behavior===x || b.tags.behavior===x) || 'bounce';
   const effects = [...new Set([a.tags.effect, b.tags.effect,
     ...(a.effects||[]), ...(b.effects||[])].filter(Boolean))];
+  // re-fusion (Ball x Pit): a fused parent contributes its leaf
+  // parents + accumulated elements, so glyphs stack triple-hybrid style
+  const leafParents = [...(a.parents||[aId]), ...(b.parents||[bId])];
+  const elements = [...(a.elements||[a.tags.element]), ...(b.elements||[b.tags.element])];
   const def = {
     __custom:true, fusion:true, authored:!!recipe, recipeId:recipe?.id||null,
-    id: recipe ? recipe.id : 'fuse:'+[aId,bId].sort().join('+'),
-    name: recipe ? recipe.name : `${a.name}×${b.name}`,
+    id: recipe ? recipe.id : 'fuse:'+[...leafParents].sort().join('+'),
+    name: recipe ? recipe.name : leafParents.map(id=>findDef(id)?.name||id).join('×'),
     kind:'orb', rarity:RARITY_ORDER[rarIdx], family:dom.family,
-    parents:[aId,bId], elements:[a.tags.element, b.tags.element],
+    parents:leafParents, directParents:[aId,bId], elements,
     tags:{ element:recipe?.element || dom.tags.element, behavior,
       effect:effects[0]||null, trigger:'on-hit' },
     effects,
@@ -1105,7 +1117,7 @@ function makeFusedDef(aId, bId, recipeId){
     speed:Math.round((a.speed+b.speed)/2), radius:Math.max(a.radius,b.radius),
     hits:Math.max(a.hits,b.hits)+1,
     desc: recipe ? recipe.desc
-      : `${a.name} + ${b.name}: effects stack, hybrid ${a.tags.element}/${b.tags.element}`,
+      : `${a.name} + ${b.name}: effects stack, hybrid ${elements.join('/')}`,
     provides:[...new Set([...(a.provides||[]), ...(b.provides||[])])],
   };
   for (const f of ['burnDps','burnTime','venomDps','venomTime','slowPct','slowTime',
@@ -1125,7 +1137,7 @@ function makeFusedDef(aId, bId, recipeId){
   return def;
 }
 function eligibleFusions(){
-  const ids = Object.keys(G.orbsOwned).filter(id=>(G.orbsOwned[id]||0)>=3);
+  const ids = Object.keys(G.orbsOwned).filter(id=>(G.orbsOwned[id]||0)>=5); // max level only (Ball x Pit)
   const out = [];
   for (let i=0;i<ids.length;i++) for (let j=i+1;j<ids.length;j++){
     const recipe = FUSIONS.find(f=>f.parents.includes(ids[i]) && f.parents.includes(ids[j]));
@@ -1164,6 +1176,130 @@ function applyFusion(offer){
   }
   rebuildStats(); checkSets(); saveRun();
   return false;
+}
+
+// ---------- fusion bubble choice (Ball x Pit, oz 2026-12-19) ----------
+// collect the rare fusion bubble -> choice screen: random level-ups
+// across the build (count scales with run) OR fuse two max-level
+// orbs (pick the pair). re-fusion allowed at lv5. step-indexed
+// 'fusion-choice' replay input; random level-ups draw from run rng.
+function fusionLevelupCount(){
+  return Math.min(6, 2 + (rng()<0.5?1:0) + (G.t>240?1:0) + (G.t>480?1:0)
+    + (Object.keys(G.orbsOwned).length + G.picks.length >= 6 ? 1 : 0));
+}
+function openFusionChoice(){
+  G.fusionChoice = { stage:'root', first:null, levelups:fusionLevelupCount() };
+  G.levelup = true;
+  slog('fusion-choice-offer', { levelups:G.fusionChoice.levelups,
+    eligible:eligibleFusions().length });
+  replayEvent('fusion-choice', { phase:'offer', levelups:G.fusionChoice.levelups });
+  renderFusionChoice();
+}
+function randomLevelupTargets(){
+  const out = [];
+  for (const [id,lvl] of Object.entries(G.orbsOwned)){
+    const d = findDef(id); if (d && !atLevelCap(d,lvl)) out.push({ def:d, lvl });
+  }
+  for (const p of G.picks){
+    const d = findDef(p.id); if (d && !atLevelCap(d,p.lvl)) out.push({ def:d, lvl:p.lvl });
+  }
+  return out;
+}
+function applyRandomLevelups(n){
+  const gained = [];
+  for (let i=0;i<n;i++){
+    const targets = randomLevelupTargets();
+    if (!targets.length) break;
+    const { def } = targets[Math.floor(rng()*targets.length)];
+    let newLvl;
+    if (def.kind==='orb'){ G.orbsOwned[def.id]++; newLvl = G.orbsOwned[def.id]; }
+    else { const p = G.picks.find(x=>x.id===def.id); p.lvl++; newLvl = p.lvl; }
+    gained.push(`${def.name} lv${newLvl}`);
+    slog(def.kind==='orb'?'orb-level':'passive-level',
+      { id:def.id, lvl:newLvl, via:'fusion-bubble' });
+    maybeEvolution(def, newLvl);
+  }
+  rebuildStats(); checkSets();
+  banner(gained.length ? `⬢ random level-ups: ${gained.join(' · ')}`
+    : '⬢ everything is maxed — nothing to level');
+  slog('fusion-choice-levelups', { gained });
+  return gained;
+}
+function finishFusionChoice(){
+  G.fusionChoice = null;
+  if (G.evoPending){ renderEvolution(); return; }
+  G.levelup = false; if (!RESIM) hideScreens();
+  if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
+  saveRun();
+}
+function applyFusionChoice(inp){
+  if (!G.fusionChoice) return false;
+  if (inp.action==='levelups'){
+    applyRandomLevelups(G.fusionChoice.levelups);
+  } else if (inp.action==='fuse'){
+    const [a,b] = inp.parents||[];
+    if ((G.orbsOwned[a]||0)<5 || (G.orbsOwned[b]||0)<5) return false;
+    const offer = fusionOffer(a,b,null);
+    if (!offer) return false;
+    applyFusion(offer);
+  } else return false;
+  finishFusionChoice();
+  return true;
+}
+function renderFusionChoice(){
+  const fc = G.fusionChoice; if (!fc || RESIM) return;
+  G.levelup = true;
+  const box = $('cards'); box.innerHTML = '';
+  const card = (html, onclick, cls='r-epic') => {
+    const btn = document.createElement('button');
+    btn.className = 'card ' + cls; btn.innerHTML = html;
+    btn.onclick = onclick; box.appendChild(btn); return btn;
+  };
+  if (fc.stage==='root'){
+    $('levelup-title').textContent = '⬢ fusion bubble — choose';
+    card(`<div class="cname">⬆ random level-ups ×${fc.levelups}</div>
+      <div class="ctags">fusion bubble</div>
+      <div>${fc.levelups} random level-ups across your build (orbs + passives, caps respected, evolutions trigger)</div>`,
+      () => { replayInput('fusion-choice', { action:'levelups' });
+              applyFusionChoice({ action:'levelups' }); });
+    const pairs = eligibleFusions();
+    const btn = card(`<div class="cname">⬢ fuse two max-level orbs</div>
+      <div class="ctags">fusion bubble · ${pairs.length} pair${pairs.length===1?'':'s'} eligible</div>
+      <div>${pairs.length
+        ? 'pick two lv5 orbs: they become one orb, effects stack, slot freed. authored recipes get their name.'
+        : 'needs two orbs at lv5 (max). none eligible yet — take the level-ups.'}</div>`,
+      () => { fc.stage='first'; renderFusionChoice(); });
+    btn.disabled = !pairs.length;
+    $('btn-reroll').textContent = 'fusion bubble'; $('btn-reroll').disabled = true;
+    $('btn-skip').textContent = 'choose one'; $('btn-skip').disabled = true;
+  } else {
+    const ids = Object.keys(G.orbsOwned).filter(id=>(G.orbsOwned[id]||0)>=5
+      && id!==fc.first);
+    $('levelup-title').textContent = fc.stage==='first'
+      ? '⬢ fuse — pick first orb (lv5)' : '⬢ fuse — pick second orb (lv5)';
+    for (const id of ids){
+      const d = findDef(id);
+      let note = '';
+      if (fc.first){
+        const recipe = FUSIONS.find(f=>f.parents.includes(fc.first) && f.parents.includes(id));
+        note = recipe ? `<div>⬢ authored recipe: <b>${recipe.name}</b></div>`
+          : '<div class="dim">generic fusion: effects stack</div>';
+      }
+      card(`<div class="cname">${(d.elements||[d.tags.element]).map(e=>ELEMENTS[e].glyph).join('⬢')} ${d.name} lv5</div>
+        <div class="ctags">${d.rarity} · ${(d.elements||[d.tags.element]).join('/')} · ${d.tags.behavior}</div>${note}`,
+        () => {
+          if (fc.stage==='first'){ fc.first = id; fc.stage='second'; renderFusionChoice(); }
+          else { const parents=[fc.first,id];
+            replayInput('fusion-choice', { action:'fuse', parents });
+            applyFusionChoice({ action:'fuse', parents }); }
+        });
+    }
+    $('btn-reroll').textContent = '↩ back'; $('btn-reroll').disabled = false;
+    $('btn-reroll').onclick = () => { fc.stage='root'; fc.first=null;
+      $('btn-reroll').onclick = doReroll; renderFusionChoice(); };
+    $('btn-skip').textContent = 'pick an orb'; $('btn-skip').disabled = true;
+  }
+  show('screen-levelup');
 }
 
 function rollOffers(n){
@@ -1224,14 +1360,8 @@ function rollOffers(n){
     }
     offers.push(offer);
   }
-  const fusions = eligibleFusions();
-  if (fusions.length && rng() < 0.6){
-    const authored = fusions.filter(f=>f.authored);
-    const pickF = authored.length ? authored[Math.floor(rng()*authored.length)]
-      : fusions[Math.floor(rng()*fusions.length)];
-    const fo = fusionOffer(pickF.a, pickF.b, pickF.recipeId);
-    if (fo) offers.push(fo);
-  }
+  // fusion never appears here (Ball x Pit): it arrives as a rare
+  // field bubble with its own choice screen, gated on two lv5 orbs.
   if (offers.some(o=>o.def && RARITY_PIPS[o.def.rarity]>=4)) G.pity = 0;
   else { G.pity += S.pityRate||1; if (S.pityFeedsZeroDay) G.zeroDay.meter += 0.5; }
   G.guaranteedRare = false;
@@ -1286,6 +1416,12 @@ function maybeEvolution(def, lvl){
   const avail = pool.slice();
   while (options.length<3 && avail.length)
     options.push(avail.splice(Math.floor(rng()*avail.length),1)[0].id);
+  if (G.evoPending){ // random level-ups can evolve several at once: queue
+    (G.evoQueue=G.evoQueue||[]).push({ id:def.id, tier, lvl, options });
+    slog('evolution-offer', { id:def.id, tier, lvl, options, queued:true });
+    replayEvent('evolution', { id:def.id, tier, options });
+    return true;
+  }
   G.evoPending = { id:def.id, tier, lvl, options };
   slog('evolution-offer', { id:def.id, tier, lvl, options });
   replayEvent('evolution', { id:def.id, tier, options });
@@ -1300,7 +1436,7 @@ function applyEvolution(traitId){
   slog('evolution-pick', { id:ev.id, tier:ev.tier, trait:traitId, name:t?.name });
   replayEvent('evolution-pick', { id:ev.id, trait:traitId });
   banner(`${findDef(ev.id)?.name||ev.id} evolved: ${t?.glyph||''} ${t?.name||traitId}`);
-  G.evoPending = null;
+  G.evoPending = (G.evoQueue||[]).shift() || null;
   rebuildStats(); saveRun();
   return true;
 }
@@ -1323,6 +1459,7 @@ function renderEvolution(){
     btn.onclick = () => {
       replayInput('evo', { id:ev.id, trait:tid });
       applyEvolution(tid);
+      if (G.evoPending){ renderEvolution(); return; }
       G.levelup = false; hideScreens();
       if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
     };
@@ -1675,15 +1812,17 @@ function gainXp(n, opts={}){
 }
 
 // ---------- xp orbs (oz 2026-12-19) ----------
-// kills drop physical xp orbs: drift, expire ~12s (blink warning),
-// finger/touch sweep collects (generous radius), elites/bosses drop big
-// orbs, uncollected xp is lost. budget cap 60 on screen: overflow merges
+// kills drop physical xp orbs. low-friction (oz found sweeping
+// annoying): orbs drift toward you — finger if touching, else the
+// launcher — slowly accelerating, baseline magnet radius, expire ~20s.
+// sweeping still collects faster; gc unchanged. elites/bosses drop big
+// orbs. budget cap 60 on screen: overflow merges
 // into an existing orb, multiplying its value (grows + tier pips) so
 // hectic has a ceiling and value is never lost. magnet radius stat +
 // magnet power-up pull orbs to the finger. garbage collector sweep
 // auto-collects a level-scaled share as it passes. collecting extends
 // combo decay slightly. pointer position is step-recorded (resim).
-const XP_ORB_CAP = 60, XP_ORB_LIFE = 12;
+const XP_ORB_CAP = 60, XP_ORB_LIFE = 20, XP_BASE_MAGNET = 110;
 function dropXpOrb(en){
   const value = en.xp * (en.boss?1:1);
   if (!G.xpOrbs) G.xpOrbs = [];
@@ -1692,7 +1831,7 @@ function dropXpOrb(en){
     let best=null, bd=1e18;
     for (const o of G.xpOrbs){ const d=(o.x-en.x)**2+(o.y-en.y)**2; if(d<bd){bd=d;best=o;} }
     if (best){ best.value += value; best.tier = Math.min(6, Math.floor(Math.log2(1+best.value)));
-      best.r = Math.min(20, 7+best.tier*2.2+(best.big?5:0)); best.age = Math.min(best.age, XP_ORB_LIFE-4);
+      best.r = Math.min(20, 7+best.tier*2.2+(best.big?5:0)); best.age = Math.min(best.age, XP_ORB_LIFE-6);
       glyphPop(best.x, best.y, 'holy', '✦'); return best; }
   }
   const big = !!(en.elite || en.boss);
@@ -1715,7 +1854,8 @@ function collectXpOrb(orb, source){
   slog('xp-collect', { value:r3(value), source, tier:orb.tier });
 }
 function magnetRadiusNow(){
-  return Math.max(S.magnetRadius||0, powerActive('magnet') ? 150 : 0);
+  // baseline magnet for everyone (low-friction xp); attractor/power-up widen it
+  return Math.max(XP_BASE_MAGNET, S.magnetRadius||0, powerActive('magnet') ? 190 : 0);
 }
 function xpOrbTick(dt){
   if (!G.xpOrbs) G.xpOrbs = [];
@@ -1729,7 +1869,9 @@ function xpOrbTick(dt){
   }
   G.xpFlyers = G.xpFlyers.filter(f=>!f.done);
   const ptr = G.pointer || {x:0.5,y:0.5,active:false};
-  const px = ptr.x*W, py = ptr.y*H;
+  // drift target: your finger while touching, else the launcher itself
+  const px = ptr.active ? ptr.x*W : G.launcherX*W;
+  const py = ptr.active ? ptr.y*H : launcherY();
   const magR = magnetRadiusNow();
   // garbage collector sweep: line crosses the field, collects its share
   const gcLvl = G.picks.find(p=>p.id==='gc')?.lvl || 0;
@@ -1754,23 +1896,25 @@ function xpOrbTick(dt){
       slog('xp-expire', { value:r3(orb.value) });
       continue;
     }
-    // drift: pop settles, then slow down-field drift + sway
-    orb.vx *= Math.pow(0.12, dt); orb.vy = orb.vy*Math.pow(0.12,dt) + 14*dt;
-    orb.x += (orb.vx + Math.sin(G.t*2.2+orb.seed)*7) * dt;
+    // drift to you: pop settles, then homes slowly, accelerating with
+    // age (gentle at first so drops read, committed by ~8s). no rng.
+    orb.vx *= Math.pow(0.12, dt); orb.vy *= Math.pow(0.12, dt);
+    orb.x += (orb.vx + Math.sin(G.t*2.2+orb.seed)*5) * dt;
     orb.y += orb.vy * dt;
-    orb.x = clamp(orb.x, 10, W-10);
-    orb.y = clamp(orb.y, firewallY()+12, H-16);
-    if (ptr.active){
-      const dx = px-orb.x, dy = py-orb.y, d = Math.hypot(dx,dy);
-      if (d < (S.collectRadius||46) + orb.r){ collectXpOrb(orb, 'finger'); continue; }
-      if (magR>0 && d < magR){
-        // attractor pull-speed stat (lv3 card promise, round 28): scales
-        // stream speed by level; magnet power-up alone pulls at ×1
-        const pull = (560 * (1 - d/magR) + 160) * (S.magnetPull||1);
-        orb.x += dx/(d||1) * pull * dt;
-        orb.y += dy/(d||1) * pull * dt;
-      }
+    const dx = px-orb.x, dy = py-orb.y, d = Math.hypot(dx,dy);
+    if (d < (S.collectRadius||58) + orb.r){
+      collectXpOrb(orb, ptr.active ? 'finger' : 'drift'); continue; }
+    const homing = Math.min(175, 12 + orb.age*orb.age*1.15);
+    orb.x += dx/(d||1) * homing * dt;
+    orb.y += dy/(d||1) * homing * dt;
+    if (d < magR){
+      // inside magnet radius: stream in fast (attractor pull stat scales)
+      const pull = (560 * (1 - d/magR) + 160) * (S.magnetPull||1);
+      orb.x += dx/(d||1) * pull * dt;
+      orb.y += dy/(d||1) * pull * dt;
     }
+    orb.x = clamp(orb.x, 10, W-10);
+    orb.y = clamp(orb.y, launcherY()-30, H-16);
   }
   G.xpOrbs = G.xpOrbs.filter(o=>!o.dead);
 }
@@ -1783,7 +1927,7 @@ function renderXpOrbs(){ // visual-site: xp-orbs
     const remain = orb.life - orb.age;
     // expiry blink is motion: reduced motion gets no blink, a steady
     // thicker shrinking ring + countdown pips instead (round 28)
-    const blink = !settings.reduced && remain<3 && Math.floor(G.t*6)%2===0;
+    const blink = !settings.reduced && remain<4 && Math.floor(G.t*6)%2===0;
     ctx.save();
     ctx.globalAlpha = blink ? 0.3 : 1;
     ctx.translate(orb.x, orb.y);
@@ -1808,8 +1952,8 @@ function renderXpOrbs(){ // visual-site: xp-orbs
     if (orb.big){ ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2; ctx.setLineDash([4,4]);
       ctx.beginPath(); ctx.arc(0,0,r+5,0,7); ctx.stroke(); ctx.setLineDash([]); }
     // expiry ring shrinks in last 3s
-    if (remain<3){ ctx.strokeStyle='#ff7a59'; ctx.lineWidth=settings.reduced?3.5:2;
-      ctx.beginPath(); ctx.arc(0,0,r+8,-Math.PI/2,-Math.PI/2+Math.PI*2*(remain/3)); ctx.stroke();
+    if (remain<4){ ctx.strokeStyle='#ff7a59'; ctx.lineWidth=settings.reduced?3.5:2;
+      ctx.beginPath(); ctx.arc(0,0,r+8,-Math.PI/2,-Math.PI/2+Math.PI*2*(remain/4)); ctx.stroke();
       if (settings.reduced){ // steady countdown pips: 3→1, no blink
         const left = clamp(Math.ceil(remain),1,3);
         ctx.font='bold 10px monospace';
@@ -1828,12 +1972,13 @@ function renderXpOrbs(){ // visual-site: xp-orbs
   }
   // magnet radius at the finger: honest area, faint dashed
   const magR = magnetRadiusNow();
-  if (magR>0 && G.pointer?.active){
-    ctx.strokeStyle='rgba(168,230,255,0.5)'; ctx.lineWidth=1.6; ctx.setLineDash([6,7]);
+  if (G.pointer?.active){
+    const enhanced = magR > XP_BASE_MAGNET;
+    ctx.strokeStyle=`rgba(168,230,255,${enhanced?0.5:0.22})`; ctx.lineWidth=1.6; ctx.setLineDash([6,7]);
     ctx.beginPath(); ctx.arc(G.pointer.x*W, G.pointer.y*H, magR, 0, 7); ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle='rgba(168,230,255,0.9)'; ctx.font='bold 11px monospace'; ctx.textAlign='center';
-    ctx.fillText('金 magnet', G.pointer.x*W, G.pointer.y*H-magR-6);
+    if (enhanced){ ctx.fillStyle='rgba(168,230,255,0.9)'; ctx.font='bold 11px monospace'; ctx.textAlign='center';
+      ctx.fillText('金 magnet', G.pointer.x*W, G.pointer.y*H-magR-6); }
   }
 }
 
@@ -2632,6 +2777,7 @@ const POWERUPS = [
   { id:'explodekills', name:'kills explode', rarity:'anomalous', glyph:'✸', dur:10 },
   { id:'homing',   name:'homing orbs',    rarity:'anomalous', glyph:'◎', dur:10 },
   { id:'combofreeze', name:'combo cannot decay', rarity:'anomalous', glyph:'×∞', dur:10 },
+  { id:'fusion',   name:'fusion bubble',  rarity:'epic',      glyph:'⬢', dur:0 },
 ];
 const PU_SHIELD = { common:30, rare:70, epic:140, anomalous:260 };
 const PU_PIPS = { common:1, rare:3, epic:5, anomalous:7 };
@@ -2644,7 +2790,7 @@ function powerupTick(dt){
     const w = { common:62, rare:26*comboBoost*flav.rarityMul, epic:9*comboBoost*flav.rarityMul, anomalous:1.2*comboBoost*flav.rarityMul };
     let total = Object.values(w).reduce((a,b)=>a+b,0), r = rng()*total, rarity='common';
     for (const [k,v] of Object.entries(w)){ r-=v; if (r<=0){ rarity=k; break; } }
-    const def = choice(POWERUPS.filter(x=>x.rarity===rarity));
+    const def = choice(POWERUPS.filter(x=>x.rarity===rarity && x.id!=='fusion'));
     const shield = PU_SHIELD[rarity] * (1 + G.t/180);
     const pu = { type:def.id, rarity, x:rand(50,W-50), y:H-70, r:20,
       shieldHp:shield, maxShield:shield, exposed:false,
@@ -2654,6 +2800,19 @@ function powerupTick(dt){
     slog('powerup-spawn', { powerup:def.id, rarity, shield:Math.round(shield), combo:G.combo });
     replayEvent('powerup', { powerup:def.id, rarity, phase:'spawn' });
     G.powerNext = G.t + rand(30,46)/(comboBoost*flav.rateMul); // seed power-up flavor
+  }
+  // fusion bubble: rare, own cadence (Ball x Pit). first ~75s so a
+  // build exists; choice is level-ups vs fusing two lv5 orbs.
+  if (G.t >= (G.fusionNext??75) && !G.ending
+      && !(G.powerups||[]).some(pu=>pu.type==='fusion')){
+    const shield = PU_SHIELD.epic * (1 + G.t/180);
+    (G.powerups=G.powerups||[]).push({ type:'fusion', rarity:'epic',
+      x:rand(50,W-50), y:H-70, r:22, shieldHp:shield, maxShield:shield,
+      exposed:false, vy:rand(11,15), sway:rng()*10, hitCd:new Map() });
+    banner('⬢ fusion bubble — break its shield: level-ups or fuse two lv5 orbs');
+    slog('powerup-spawn', { powerup:'fusion', rarity:'epic', shield:Math.round(shield), combo:G.combo });
+    replayEvent('powerup', { powerup:'fusion', rarity:'epic', phase:'spawn' });
+    G.fusionNext = G.t + rand(75,115);
   }
   for (const pu of (G.powerups||[])){
     pu.y -= pu.vy*dt;
@@ -2680,6 +2839,13 @@ function powerupTick(dt){
 function collectPowerup(pu){
   const def = POWERUPS.find(x=>x.id===pu.type);
   pu.collected = true;
+  if (pu.type==='fusion'){
+    glyphPop(pu.x, pu.y, 'holy', '⬢');
+    slog('powerup-collect', { powerup:'fusion', rarity:pu.rarity, combo:G.combo });
+    replayEvent('powerup', { powerup:'fusion', rarity:pu.rarity, phase:'collect' });
+    openFusionChoice();
+    return;
+  }
   G.activePower = G.activePower||{};
   G.activePower[pu.type] = G.t + def.dur; // same type refreshes; anomalous no self-stack
   if (pu.type==='freeze') G.freezeUntil = Math.max(G.freezeUntil, G.t+def.dur);
@@ -3580,16 +3746,20 @@ function drawCooldowns(){
     // both parent elements/glyphs in ONE slot (parents are gone, the
     // combined identity is what's left — never two parent discs).
     if (def.fusion && def.elements?.length>=2){
-      const [e1,e2] = def.elements;
-      ctx.beginPath(); ctx.arc(cx,cy,r*0.62,Math.PI/2,Math.PI*1.5); ctx.closePath();
-      ctx.fillStyle=elColor(e1); ctx.fill();
-      ctx.beginPath(); ctx.arc(cx,cy,r*0.62,-Math.PI/2,Math.PI/2); ctx.closePath();
-      ctx.fillStyle=elColor(e2); ctx.fill();
-      ctx.strokeStyle='#0a0e14'; ctx.lineWidth=1.5;
-      ctx.beginPath(); ctx.moveTo(cx,cy-r*0.62); ctx.lineTo(cx,cy+r*0.62); ctx.stroke();
-      ctx.fillStyle='#0a0e14'; ctx.font=`bold ${Math.round(r*0.52)}px monospace`; ctx.textAlign='center';
-      ctx.fillText(ELEMENTS[e1].glyph, cx-r*0.32, cy+r*0.2);
-      ctx.fillText(ELEMENTS[e2].glyph, cx+r*0.32, cy+r*0.2);
+      // N-way split disc: one wedge + glyph per accumulated element
+      const els = def.elements, n = els.length;
+      els.forEach((e,i)=>{
+        const a0 = -Math.PI/2 + i/n*Math.PI*2, a1 = -Math.PI/2 + (i+1)/n*Math.PI*2;
+        ctx.beginPath(); ctx.moveTo(cx,cy);
+        ctx.arc(cx,cy,r*0.62,a0,a1); ctx.closePath();
+        ctx.fillStyle=elColor(e); ctx.fill();
+        ctx.strokeStyle='#0a0e14'; ctx.lineWidth=1.5; ctx.stroke();
+        const mid=(a0+a1)/2;
+        ctx.fillStyle='#0a0e14';
+        ctx.font=`bold ${Math.round(r*(n>2?0.4:0.52))}px monospace`; ctx.textAlign='center';
+        ctx.fillText(ELEMENTS[e].glyph,
+          cx+Math.cos(mid)*r*0.34, cy+Math.sin(mid)*r*0.34+r*0.16);
+      });
       ctx.fillStyle='#ffd24d'; ctx.font=`bold ${Math.round(r*0.5)}px monospace`;
       ctx.fillText('⬢', cx, cy-r*0.72);
     } else {
@@ -4417,11 +4587,15 @@ function render(){
       ctx.beginPath(); b.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.stroke(); ctx.globalAlpha=1; }
     ctx.globalAlpha = b.ghost?0.55:1;
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
-    if (b.def.elements?.length===2 && b.def.elements[0]!==b.def.elements[1]){
+    if (b.def.elements?.length>=2){
+      // every accumulated element glyph orbits the ball (re-fusion stacks)
       const oa = performance.now()/300 + (b.seed||0);
-      const el2 = b.def.elements.find(e=>e!==el) || b.def.elements[1];
-      ctx.fillStyle = elColor(el2); ctx.font = 'bold 10px monospace'; ctx.textAlign='center';
-      ctx.fillText(ELEMENTS[el2].glyph, b.x+Math.cos(oa)*(b.r+5), b.y+Math.sin(oa)*(b.r+5)+3);
+      const others = b.def.elements.filter((e,i)=>!(i===b.def.elements.indexOf(el)));
+      others.forEach((e2,i)=>{
+        const a = oa + i/others.length*Math.PI*2;
+        ctx.fillStyle = elColor(e2); ctx.font = 'bold 10px monospace'; ctx.textAlign='center';
+        ctx.fillText(ELEMENTS[e2].glyph, b.x+Math.cos(a)*(b.r+5), b.y+Math.sin(a)*(b.r+5)+3);
+      });
     }
     if (b.def.aoe?.mode==='aura' && b.def.aoe.radius>0 && b.def.id!=='searingorb'){
       const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
@@ -5349,4 +5523,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   enemyCollisionStep, enemyMass, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow,
   gainXp, xpMultiplierNow, renderXpOrbs, saveRun, loadSave, rollOffers,
   levelCapFor, atLevelCap, offerPool, maybeEvolution, applyEvolution, renderEvolution, traits:()=>G?.traits,
-  makeFusedDef, eligibleFusions, fusionOffer, applyFusion, hasEffect, snapshotState, restoreSnapshot };
+  makeFusedDef, eligibleFusions, fusionOffer, applyFusion, hasEffect, snapshotState, restoreSnapshot,
+  openFusionChoice, applyFusionChoice, renderFusionChoice, collectPowerup, powerupTick, applyRandomLevelups };

@@ -575,3 +575,14 @@ polish/bugfix pass, no new features, no balance change beyond making existing pr
 ## round 30 — fusion parents consumed everywhere (2026-12-19, oz screenshot)
 
 pebble+umbra generic fusion left parent discs in the cooldown shelf: parents were deleted from loadout but re-offered as fresh lv1 orbs (slot freed), and the fused disc wore the dominant parent's glyph, indistinguishable from umbra. Ball x Pit rule now: `G.fusedParents` consumed set — parents never re-offered, in-flight parent balls convert to the fused orb, offline curse retargets, old saves purge re-picked parents on resume. shelf: fused orb is one split disc, both element halves + both glyphs + ⬢ marker; pause names parents as consumed. guard: `tools/test-fusion.js` (generic + authored + resume).
+
+## round 31 — xp drift-to-you + Ball x Pit fusion bubble (2026-12-19, oz)
+
+oz: xp sweeping was annoying; drift-to-you was the concession he was imagining. fusion handling should take Ball x Pit inspiration: not offered at level-ups — a collectible power-up gives random level-ups across the build or lets you fuse two max-level orbs. re-fusion approved ("sure").
+
+- **xp drift-to-you**: orbs home toward finger (touching) or launcher (not touching), speed accelerating with age (12px/s → 175 cap), baseline magnet radius 110px for everyone (attractor/power-up widen), collect radius 46→58, expiry 12s→20s (warning ring last 4s). sweeping still collects faster; gc sweep unchanged. no rng in drift (resim-safe).
+- **fusion bubble**: fusion card removed from level-up offers entirely. rare shielded bubble (epic shell, first ~75s, then every 75–115s) → choice screen: **random level-ups ×N** (N=2–6, scales with time/build size, caps respected, evolutions queue and trigger) or **fuse two lv5 orbs** (pick pair in two steps; authored recipes named in the picker; disabled with explanation when no pair eligible).
+- **lv5 gate**: eligible fusions are max-level pairs only (was lv3+). **re-fusion**: fused orb at lv5 fuses again — leaf parents + elements accumulate (triple hybrid), element points split across all accumulated elements, shelf disc splits N ways with a glyph per element, ball orbit glyphs stack. parents consumed, never re-offered (round 30 rule holds).
+- **log/replay**: `fusion-choice` step-indexed input (levelups | fuse+parents), session-log offer/levelups/fusion entries, checkpoint snapshot carries choice state; random level-ups draw run rng so resim reproduces.
+- verified headless: `tools/test-xp-fusion-bubble.js` 25/25 (drift collect untouched + acceleration, sweep, expiry, 300 rolls zero fusion cards, lv5 gate, bubble spawn→choice→authored fuse, random level-ups, triple re-fusion, checkpoint determinism); fusion/audit/visuals/offer-layout guards still green. sw cache `sigsegv-v33-xp-drift-fusion-bubble`.
+- owed: oz phone verdict — xp friction now, fusion bubble cadence, level-up count feel.
