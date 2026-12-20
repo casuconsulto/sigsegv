@@ -176,6 +176,18 @@
       </select>
     </label>
     <p class="dim small">nothing in sigsegv is depicted by color alone: elements have shapes + glyphs, rarity has pips + border patterns, affinity has badges. palette changes rendering only, never power.</p>
+    <div id="nuke-zone">
+      <button id="btn-nuke">☢ nuke save</button>
+      <p class="dim small">clears everything local: run save, codex, unlocks, settings, tuning. your machine, your call — this is the honest respec button.</p>
+      <div id="nuke-confirm" class="hidden">
+        <p>really? there is no undo. the core will be dumped.</p>
+        <div class="row">
+          <button id="btn-nuke-yes">yes, dump the core</button>
+          <button id="btn-nuke-no">no, keep it</button>
+        </div>
+      </div>
+      <pre id="nuke-dump" class="hidden"></pre>
+    </div>
     <button class="big btn-back">← back</button>
   </section>
 

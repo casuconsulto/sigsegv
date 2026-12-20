@@ -154,3 +154,11 @@ body[data-theme="thermal"] h1 { text-shadow:3px 0 0 rgba(255,92,57,.55), -3px 0 
 .seed-row input { flex:1; min-width:140px; font:inherit; background:var(--panel2); color:var(--ink);
   border:1px solid var(--line); border-radius:10px; padding:12px; min-height:48px; }
 #seed-traits { max-width:440px; line-height:1.5; }
+
+/* round 32: nuke save */
+#nuke-zone { width:100%; max-width:440px; border:1px dashed var(--danger); border-radius:12px;
+  padding:12px 14px; display:flex; flex-direction:column; gap:8px; }
+#btn-nuke { color:var(--danger); border-color:var(--danger); }
+#btn-nuke:disabled { opacity:.45; }
+#nuke-confirm p { margin:0; }
+#nuke-dump { margin:0; white-space:pre-wrap; color:var(--danger); font-size:13px; line-height:1.6; }

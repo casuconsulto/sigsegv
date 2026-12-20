@@ -5320,6 +5320,22 @@ $('set-textsize').onchange = e=>{ settings.textsize=+e.target.value; applySettin
 $('set-volume').oninput = e=>{ settings.volume=+e.target.value/100; initAudio(); applySettings(); };
 $('set-muted').onchange = e=>{ settings.muted=e.target.checked; applySettings(); };
 
+// nuke save: honest respec (round 32). two-step inline confirm, clears every
+// sigsegv.* key, crashdump joke, reload to fresh state. local only — no
+// server state exists.
+$('btn-nuke').onclick = () => { $('nuke-confirm').classList.remove('hidden'); $('btn-nuke').disabled = true; };
+$('btn-nuke-no').onclick = () => { $('nuke-confirm').classList.add('hidden'); $('btn-nuke').disabled = false; };
+$('btn-nuke-yes').onclick = () => {
+  const keys = [];
+  try { for (let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if (k && k.startsWith('sigsegv.')) keys.push(k); } } catch(e){}
+  keys.forEach(k=>{ try{ localStorage.removeItem(k); }catch(e){} });
+  $('nuke-confirm').classList.add('hidden');
+  const dump = $('nuke-dump');
+  dump.textContent = `segmentation fault (core dumped)\ncore dumped to /dev/null\nsave nuked: ${keys.length} keys · exit code 139\nrebooting fresh…`;
+  dump.classList.remove('hidden');
+  setTimeout(()=>location.reload(), 1600);
+};
+
 // tuning panel: values reportable as numbers (spec §10)
 function renderTuning(){
   const labels = { orbSpeed:'orb speed ×', orbDamage:'orb damage ×', enemyHp:'enemy hp ×',

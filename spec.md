@@ -586,3 +586,21 @@ oz: xp sweeping was annoying; drift-to-you was the concession he was imagining. 
 - **log/replay**: `fusion-choice` step-indexed input (levelups | fuse+parents), session-log offer/levelups/fusion entries, checkpoint snapshot carries choice state; random level-ups draw run rng so resim reproduces.
 - verified headless: `tools/test-xp-fusion-bubble.js` 25/25 (drift collect untouched + acceleration, sweep, expiry, 300 rolls zero fusion cards, lv5 gate, bubble spawn→choice→authored fuse, random level-ups, triple re-fusion, checkpoint determinism); fusion/audit/visuals/offer-layout guards still green. sw cache `sigsegv-v33-xp-drift-fusion-bubble`.
 - owed: oz phone verdict — xp friction now, fusion bubble cadence, level-up count feel.
+
+## round 32 — mode roadmap + honest nuke save (2026-12-19, oz)
+
+design discussion filed; mode select NOT built yet (pool/pinball unbuilt — a lock-in screen now would trap players in pachinko with no unlock path). nuke save built (below).
+
+### game modes
+
+same build grammar everywhere (orbs, passives, elements, families, fusions, evolutions); each mode changes the verb.
+
+- **named starting three** (mode select at first launch): **pachinko** (current game — steer launcher, auto-fire stream, horde climbs the firewall), **pool** (move economy: turn-based shots, aim/spin/power/strike one volley per move, horde advances per move; currency from kills/combos/pockets; **shop between racks** buys power-ups/orbs/passives/rerolls; in-round level-ups mostly passives), **pinball** (flippers, plunger launcher, horde as playfield targets, drain = breach).
+- **first pick locks**: you know the other two exist — visible on the select screen — but you're stuck in your chosen mode until you unlock another one. after the first unlock, jump between unlocked modes at will.
+- **extra modes are secret but advertised**: tower (place orbs as turrets, horde pathfinds), draft (auto-battler, build between waves), bastion (you are the central tower, upgrade it, last as long as you can), boss rush (phase bosses back to back). on the mode select screen they appear as `???` mystery slots — visible, non-selectable — so players know there's more without knowing what. unlock via beating segfault prime / achievements; named starting modes likewise unlock through play.
+- **secret modifiers** (duck, null, mirror, combo): cheats/easter eggs that layer on top of any mode, fully secret — no indicators anywhere.
+- **nuke save is the unofficial respec**: local save, player's machine, can't prevent it and shouldn't try. honest button in settings (built round 32) instead of a workaround.
+
+### nuke save (built)
+
+settings → `nuke save`: two-step inline confirm, clears every `sigsegv.*` localStorage key (save, codex, settings, tuning, hints), shows a crashdump joke (`segmentation fault (core dumped)` / `core dumped to /dev/null` / exit 139), then reloads to a fresh state. no server state exists to clear.
