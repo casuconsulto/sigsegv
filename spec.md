@@ -551,3 +551,7 @@ oz, from pachinko rpg observation: individual enemies can't overlap, so they for
 - **magnet**: new rare passive `attractor` (magnet radius 80→260px by level, collect radius up at lv2/4) + existing magnet power-up also pulls xp orbs (150px). faint dashed ring + 金 label at finger — honest area.
 - **garbage collector rework**: sweep line is real now — crosses field collecting 20/40/60/80/100% of xp orbs it passes (lv1–5), period 7.25s→3.45s, swept xp value multiplier at lv4/5, % label on line. existing xpMul/elite-armor/overflow/reroll beats kept.
 - **resim**: pointer position/active step-recorded in launcher stream (old samples without pointer still parse); xp orbs/flyers in checkpoint state.
+
+## round 25 — lv5 cap grammar (2026-12-19, oz build-all)
+
+audit: orbs and most passives were uncapped (only cursed maxLevel 5 + duck 4 enforced); `levels[]` arrays already 5 deep with `beyond:` text. now `levelCapFor()`: default cap 5 for orbs + passives, cursed stays 5, secret duck 4, owning an anomalous breaks the cap (beyond levels reachable again). offer pool excludes capped duplicates; pause shows `MAX lv5 (cap)` instead of a next delta. old saves above cap keep their levels, just stop being offered. future: cap raise lv6–8 as meta unlock with the full ~20-minute version.

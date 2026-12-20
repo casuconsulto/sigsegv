@@ -948,6 +948,20 @@ function orbCooldown(def, e){
 }
 
 // ---------- offers ----------
+// lv5 cap grammar (oz 2026-12-19): level five is the cap for most
+// things that have a cap — qualitative steps per level, duplicates stop
+// being dead picks. anomalous owned breaks the cap (the exception that
+// proves it); cursed stays 5, secret duck stays 4. cap raise to lv6-8
+// comes with the full ~20-minute version as a meta unlock (backlog).
+const LEVEL_CAP = 5;
+function levelCapFor(def){
+  if (!def) return LEVEL_CAP;
+  if (def.secret) return def.maxLevel || 4;
+  if (def.rarity==='cursed') return 5;
+  if (G?.picks?.some(x=>findDef(x.id)?.rarity==='anomalous')) return Infinity;
+  return def.maxLevel || LEVEL_CAP;
+}
+function atLevelCap(def, lvl){ return lvl >= levelCapFor(def); }
 function offerPool(){
   const fams = familiesTouched(), cap = familyCap();
   const famOK = def => !def.family || fams.has(def.family) || fams.size < cap;
@@ -956,6 +970,7 @@ function offerPool(){
   for (const o of ORBS){
     if (!famOK(o)) continue;
     if (!G.orbsOwned[o.id] && !requiresMet(o)) continue;
+    if (G.orbsOwned[o.id] && atLevelCap(o, G.orbsOwned[o.id])) continue; // lv5 cap
     if (G.orbsOwned[o.id] || orbCount < orbSlotCap()) pool.push(o);
   }
   const passiveCount = G.picks.length;
@@ -963,7 +978,7 @@ function offerPool(){
     if (!famOK(p)) continue;
     const owned = G.picks.find(x=>x.id===p.id);
     if (!owned && !requiresMet(p)) continue; // no dead picks (chain reaction w/o burn)
-    if (owned && p.maxLevel && owned.lvl >= p.maxLevel && !G.picks.some(x=>findDef(x.id)?.rarity==='anomalous')) continue;
+    if (owned && atLevelCap(p, owned.lvl)) continue; // lv5 cap (anomalous breaks it, cursed stays 5)
     if (owned || passiveCount < passiveSlotCap()) pool.push(p);
   }
   if (G.secretAvailable){
@@ -4424,7 +4439,7 @@ function renderPauseBuild(){
     return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${lvl}
       <div class="dim">${tagLine(d)} · dmg ${d.dmg}×${m.dmgMul.toFixed(2)} · cooldown ${d.cooldown}s×${m.cdMul.toFixed(2)} · ${m.count}/fire</div>
       <div>now: ${levelDeltaText(d, lvl)}</div>
-      <div class="dim">next: ${levelDeltaText(d, lvl+1)}</div></li>`;
+      <div class="dim">${atLevelCap(d,lvl)?'MAX lv'+lvl+' (cap)':'next: '+levelDeltaText(d, lvl+1)}</div></li>`;
   }).join('') || '<li class="dim">none</li>';
   const passives = G.picks.map(pick=>{
     const d=findDef(pick.id);
@@ -4438,7 +4453,7 @@ function renderPauseBuild(){
     const scaleLine = scalingNote(d.id) ? `<div>${scalingNote(d.id)}</div>` : '';
     const nowLine = d.secret ? '<div>???</div>'
       : `<div>now: ${levelDeltaText(d, pick.lvl)}</div>
-         <div class="dim">next: ${levelDeltaText(d, pick.lvl+1)}</div>`;
+         <div class="dim">${atLevelCap(d,pick.lvl)?'MAX lv'+pick.lvl+' (cap)':'next: '+levelDeltaText(d, pick.lvl+1)}</div>`;
     return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${pick.lvl}
       <div class="dim">${tagLine(d)}</div>${reqLine}${nowLine}${scaleLine}${extra}</li>`;
   }).join('') || '<li class="dim">none yet — level up and pick</li>';
@@ -4952,4 +4967,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   seedTraits, parseSeed, stateHash, snapshotState, restoreSnapshot,
   openResim, importReplayData, resimSeekStep, resimStep, doReroll, doSkip,
   recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV,
-  enemyCollisionStep, enemyMass, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow };
+  enemyCollisionStep, enemyMass, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow,
+  levelCapFor, atLevelCap, offerPool };
