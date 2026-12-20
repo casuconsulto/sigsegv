@@ -140,7 +140,7 @@ function newRun(resume){
     fwMax:tuning.firewallHp, fwMaxBase:tuning.firewallHp, fw:tuning.firewallHp, armor:0,
     launcherX:0.5, launcherVX:0, stillTime:0, shake:0,
     orbsOwned:{ pebble:1 }, orbTimers:{}, picks:[], // picks: {id, lvl, curses:[ids]}
-    enemies:[], balls:[], particles:[], texts:[], glyphs:[], ducks:[], burstsFx:[],
+    enemies:[], balls:[], particles:[], texts:[], glyphs:[], ducks:[], burstsFx:[], popsFx:[],
     spawnTimer:0, eliteTimer:42, bossSpawned:false, bossesSpawned:{}, boss:null, phaseIdx:0,
     zeroDay:{ next:38, active:0, x:0.5, meter:0 },
     secretAvailable:false, rngState:0, seed:0, step:0, ultProgress:{}, armedUltimates:[],
@@ -159,9 +159,15 @@ function newRun(resume){
   G.rngState = G.seed|0;
   G.secretAvailable = rng()<0.6;
   if (resume) Object.assign(G, resume, { enemies:resume.enemies||[], balls:[], particles:[], texts:[],
-    glyphs:[], ducks:[], shrapnel:[], burstsFx:[], ending:null, ended:false, paused:false, levelup:false,
+    glyphs:[], ducks:[], shrapnel:[], burstsFx:[], popsFx:[], ending:null, ended:false, paused:false, levelup:false,
     pegEvent:null, powerups:[] });
   if (G.pegNext==null) G.pegNext = G.t + 55; // old saves: first lattice soon, not instantly
+  // searing split migration (round 20): old saves owning searing area
+  // (was rare, now epic capstone) keep it and gain the searing orb it
+  // now generalizes, so the build they earned is never taken away.
+  if (resume && G.picks?.some(p=>p.id==='searing area') && !G.orbsOwned.searingorb)
+    G.orbsOwned.searingorb = 1;
+  G.popsFx = G.popsFx || [];
   G.attrCd = G.attrCd || {};
   replayReset(resume); sessionLogReset();
   rebuildStats();
@@ -604,11 +610,12 @@ function applyCurse(en, stacks, ballLvl){
   if (S.hexPulse && !en.dead && G){
     const total = S.hexScale ? G.enemies.reduce((a,o)=>a+(o.curseStacks||0),0) : 0;
     const dmg = S.hexPulse * (1 + total*0.03) * effStats().dmgMul;
-    G.particles.push({kind:'arc', x:en.x, y:en.y-20, tx:en.x, ty:en.y, life:0.3, max:0.3, element:'dark'});
-    burstFx(en.x, en.y, 'dark', 76); // hex resonance pulse at true radius
     attrText('hexres', en.x, en.y-en.r-16, '☾ hex resonance', elColor('dark'));
+    // resonance arcs ☾-to-☾: tethers to each enemy actually hit, no pulse ring
     for (const o of G.enemies)
-      if (!o.dead && Math.hypot(o.x-en.x,o.y-en.y)<76) damageEnemy(o, dmg, 'dark', { quiet:o!==en });
+      if (!o.dead && Math.hypot(o.x-en.x,o.y-en.y)<76){
+        if (o!==en) arcFx(en.x, en.y, o.x, o.y, 'dark', 0.4);
+        damageEnemy(o, dmg, 'dark', { quiet:o!==en }); }
     if (S.hexSpread){
       const near = G.enemies.find(o=>o!==en && !o.dead && !o.curseStacks && Math.hypot(o.x-en.x,o.y-en.y)<90);
       if (near) near.curseStacks = 1;
@@ -882,7 +889,7 @@ function damageEnemy(en, amount, element, opts={}){
   if (S.chillVuln && en.chill>0) dmg *= 1 + S.chillVuln;
   if (S.shatter && en.frozen>0) dmg *= 1.8;
   if (S.prismSplash && opts.crit){ dmg *= 1.3;
-    burstFx(en.x, en.y, 'chaos', 52);
+    glyphPop(en.x, en.y, 'chaos', '✳'); // crit multiplier only — no splash radius exists
     attrText('prism', en.x, en.y-en.r-14, '✳ prism splash', elColor('chaos')); }
   if (en.affinity==='shield' && element!=='poison' && element!=='void') dmg *= 0.55;
   if (G.setsActive.kindling>=2 && en.burn>0) dmg *= 1.25;
@@ -922,7 +929,7 @@ function killEnemy(en, element){
   }
   if (S.harvestEvery && G.kills % S.harvestEvery === 0){
     addText(W/2, firewallY()+40, '木 harvest', elColor('wood'), true);
-    burst(W/2, firewallY()+60, 'wood', 24, 190); // harvest nova ring (promised in card visual)
+    burst(W/2, firewallY()+60, 'wood', 24); burstFx(W/2, firewallY()+60, 'wood', 190, {kind:'arc'}); // harvest nova: downward arc
     for (const o of G.enemies){
       if (o.dead || Math.hypot(o.x-W/2, o.y-(firewallY()+60)) > 190+o.r) continue;
       damageEnemy(o, S.harvestDmg*effStats().dmgMul, 'wood');
@@ -959,7 +966,7 @@ function killEnemy(en, element){
   }
   if (en.affixes.some(a=>a.explode) && S.canopyBlockExplode){
     // canopy ate the blast: show the absorb, don't just omit the shrapnel
-    burstFx(en.x, en.y, 'wood', 64);
+    glyphPop(en.x, en.y, 'wood', '❧'); // negation marker, not an area
     addText(en.x, en.y-en.r-12, '❧ canopy absorbed ✸', elColor('wood'), true, true);
   }
   if (en.affixes.some(a=>a.explode) && !S.canopyBlockExplode){
@@ -978,16 +985,19 @@ function killEnemy(en, element){
   if (en.elite && S.gcEliteArmor){ gainArmor(S.gcEliteArmor);
     addText(en.x, en.y-en.r-14, `♻ gc armor +${S.gcEliteArmor}`, '#9fe8c1', true, true); }
   if (S.wildfirePop && en.burn>0 && !S.chainReaction){
-    burst(en.x, en.y, 'fire', 14, 70);
-    for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<70)
-      damageEnemy(o, 8*effStats().dmgMul, 'fire');
+    burst(en.x, en.y, 'fire', 14);
+    for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<70){
+      arcFx(en.x, en.y, o.x, o.y, 'fire', 0.4); // flames jump to neighbors actually hit
+      damageEnemy(o, 8*effStats().dmgMul, 'fire'); }
   }
   if (S.chainReaction && en.burn>0){
-    burst(en.x, en.y, 'fire', 22, S.chainRadius); // chain reaction explosion ring
+    burst(en.x, en.y, 'fire', 22);
+    glyphPop(en.x, en.y, 'fire', '🜂');
     const blasts = S.chainEcho ? [1, 0.5] : [1];
     for (const scale of blasts)
       for (const other of G.enemies)
         if (other!==en && !other.dead && Math.hypot(other.x-en.x,other.y-en.y)<S.chainRadius){
+          if (scale===1) arcFx(en.x, en.y, other.x, other.y, 'fire', 0.42); // fire tether to ignited neighbor
           other.burn = Math.max(other.burn, S.chainBurnTime);
           other.burnDps = Math.max(other.burnDps, 6*effStats().burnMul);
           damageEnemy(other, 12*S.chainDmgMul*scale*effStats().dmgMul, 'fire');
@@ -1020,7 +1030,7 @@ function gainXp(n){
     if (S.ascendDmg){
       const dmg = S.ascendDmg * (S.ascendScale ? 1+G.level*0.15 : 1) * effStats().dmgMul;
       addText(G.launcherX*W, launcherY()-40, '✚ ascension', elColor('holy'), true);
-      burst(G.launcherX*W, launcherY()+40, 'holy', 22, S.ascendScale?260:170); // ascension nova
+      burst(G.launcherX*W, launcherY()+40, 'holy', 22); burstFx(G.launcherX*W, launcherY()+40, 'holy', S.ascendScale?260:170, {kind:'arc'}); // ascension: downward arc
       for (const o of G.enemies){
         if (o.dead || Math.hypot(o.x-G.launcherX*W, o.y-launcherY()) > (S.ascendScale?260:170)) continue;
         damageEnemy(o, dmg, 'holy');
@@ -1087,9 +1097,14 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
   if (S.backfireDmg && lost>=0.5 && !G.ended){
     const bx = G.fwImpactX||W/2;
     addText(bx, firewallY()+26, '✸ backfire', elColor('fire'));
-    burst(bx, firewallY()+20, 'fire', 14, S.backfireRadius);
+    burst(bx, firewallY()+20, 'fire', 14);
+    burstFx(bx, firewallY(), 'fire', S.backfireRadius, {kind:'cone'}); // retaliation fan
     for (const o of G.enemies){
-      if (o.dead || Math.hypot(o.x-bx, o.y-firewallY()) > S.backfireRadius+o.r) continue;
+      // conical check matches the visual: downward fan from impact point,
+      // half-angle ~55° from vertical, reach = backfireRadius
+      const dx=o.x-bx, dy=o.y-firewallY();
+      if (o.dead || dy < -o.r || Math.hypot(dx,dy) > S.backfireRadius+o.r) continue;
+      if (Math.abs(dx) > Math.max(26, dy*1.43) + o.r) continue;
       damageEnemy(o, S.backfireDmg*effStats().dmgMul, 'fire');
       if (!o.dead && S.backfireIgnite) igniteEnemy(o, 1);
       if (!o.dead && S.backfireKb) o.kbVy = Math.max(o.kbVy||0, 130);
@@ -1115,11 +1130,30 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
 // above enemies, expands to the true radius, holds, then fades; reduced
 // motion gets a static full-radius ring that holds and fades (no expansion,
 // no rotation, no strobe); particles setting never gates it.
-function burstFx(x,y,element,radius){ // visual-site: burst-fx
+function burstFx(x,y,element,radius,opts={}){ // visual-site: burst-fx
   if (!G || !(radius>0)) return;
   const fx = G.burstsFx = G.burstsFx || [];
-  fx.push({ x, y, element, r:radius, t:0, dur:0.72 });
+  // opts.kind: 'ring' (true area) | 'arc' (downward segment, firewall-
+  // centered) | 'spokes' (halo ✚ rays to true radius) | 'cone' (backfire
+  // retaliation fan) | 'cracks' (seismic fissures). circle only when the
+  // effect really is a circle (oz round 20 circle audit).
+  fx.push({ x, y, element, r:radius, t:0, dur:opts.dur||0.72, kind:opts.kind||'ring' });
   if (fx.length>48) fx.splice(0, fx.length-48); // bounded; oldest drops
+}
+// glyph pop (round 20 honesty pass): event markers that affect nothing at
+// a radius get a glyph + short radial spokes at the point — no area ring
+// lying about reach. information, not particles: never motion/particle gated.
+function glyphPop(x,y,element,glyph){ // visual-site: glyph-pop
+  if (!G) return;
+  const fx = G.popsFx = G.popsFx || [];
+  fx.push({ x, y, element, glyph:glyph||ELEMENTS[element]?.glyph||'✸', t:0, dur:0.55 });
+  if (fx.length>40) fx.splice(0, fx.length-40);
+}
+// jagged arc between two points (chain/tether/resonance language).
+// element picks color; glyph head optional. deterministic offsets in render.
+function arcFx(x,y,tx,ty,element,life){
+  if (!G) return;
+  G.particles.push({kind:'arc', x, y, tx, ty, life:life||0.36, max:life||0.36, element});
 }
 function burst(x,y,element,n,radius){
   if (radius) burstFx(x,y,element,radius);
@@ -1546,7 +1580,7 @@ function renderEnding(lx, ly){
 // ---------- save / resume ----------
 function saveRun(){
   if (!G || G.ended) return;
-  const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, currentOffers, pegEvent, powerups, ...rest } = G;
+  const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, popsFx, currentOffers, pegEvent, powerups, ...rest } = G;
   store.set('save', { ...rest,
     enemies: enemies.filter(e=>!e.boss).slice(0,80).map(e=>({ defId:e.def.id, affinity:e.affinity,
       x:e.x, y:e.y, hp:e.hp, maxHp:e.maxHp, elite:e.elite, name:e.name })) });
@@ -1717,7 +1751,7 @@ function pegBallCollide(b){
         const xp = 2 + Math.floor(G.t/180);
         gainXp(xp);
         addText(pg.x, pg.y-14, `○ peg +${xp}xp`, '#d7e3f4');
-        burst(pg.x, pg.y, 'neutral', 10, 34);
+        burst(pg.x, pg.y, 'neutral', 10); glyphPop(pg.x, pg.y, 'neutral', '○');
         slog('peg-break', { xp });
         continue;
       }
@@ -1846,7 +1880,7 @@ function collectPowerup(pu){
   if (pu.type==='freeze') G.freezeUntil = Math.max(G.freezeUntil, G.t+def.dur);
   banner(`${def.glyph} ${def.name} ${def.dur}s`);
   addText(pu.x, pu.y-30, `${def.glyph} ${def.name}`, '#ffd24d', true, true);
-  burstFx(pu.x, pu.y, pu.rarity==='anomalous'?'chaos':'holy', 64);
+  glyphPop(pu.x, pu.y, pu.rarity==='anomalous'?'chaos':'holy', def.glyph);
   slog('powerup-collect', { powerup:pu.type, rarity:pu.rarity, dur:def.dur, combo:G.combo });
   replayEvent('powerup', { powerup:pu.type, rarity:pu.rarity, phase:'collect' });
 }
@@ -1867,7 +1901,7 @@ function powerupBallCollide(b){
       if (pu.shieldHp<=0){
         pu.shieldHp = 0; pu.exposed = true;
         addText(pu.x, pu.y-pu.r-16, `${def.glyph} core exposed — hit it!`, '#ffd24d', true, true);
-        burstFx(pu.x, pu.y, 'shield', 52);
+        glyphPop(pu.x, pu.y, 'shield', '⬡');
         slog('powerup-shield-break', { powerup:pu.type, rarity:pu.rarity });
         replayEvent('powerup', { powerup:pu.type, rarity:pu.rarity, phase:'shield-break' });
       }
@@ -1904,7 +1938,7 @@ function update(dt){
     if (b.def.id==='forkbomb'){ b.spawnTimer-=dt;
       if (b.spawnTimer<=0){ b.spawnTimer=2.4;
         const c=spawnEnemy({def:ENEMIES[0]}); c.x=b.x+rand(-50,50); c.y=b.y+rand(-20,30);
-        burstFx(b.x, b.y, 'void', 56); // fork cue: ring + ⑂ at spawn site
+        glyphPop(b.x, b.y, 'void', '⑂'); // fork cue: glyph pop at spawn site
         addText(c.x, c.y-c.r-10, '⑂ fork', elColor('void')); } }
     if (b.def.id==='memleak'){ b.hp=Math.min(b.maxHp, b.hp + b.maxHp*0.004*dt);
       b.r = Math.min(72, b.r + dt*0.35); }
@@ -1996,11 +2030,11 @@ function update(dt){
     } } }
   // ward pulse / still roots / firewall regrowth (passive level twists)
   if (S.wardPulse){ G.wardTimer-=dt; if (G.wardTimer<=0){ G.wardTimer=6;
-    burst(W/2, firewallY()+30, 'shield', 18, 110); // ward pulse
+    burst(W/2, firewallY()+30, 'shield', 18); burstFx(W/2, firewallY()+30, 'shield', 110, {kind:'arc'}); // ward pulse arc
     for (const en of G.enemies) if(!en.dead && Math.hypot(en.x-W/2, en.y-(firewallY()+30)) < 110+en.r)
       damageEnemy(en, S.wardPulse*e.dmgMul, 'shield'); } }
   if (S.stillRootsDps && G.stillTime>1){ G.rootsTimer-=dt; if (G.rootsTimer<=0){ G.rootsTimer=1;
-    burstFx(W/2, firewallY()+65, 'wood', 130); // still-roots dps ring at true reach
+    burstFx(W/2, firewallY()+65, 'wood', 130, {kind:'arc'}); // still-roots dps arc at true reach
     for (const en of G.enemies) if(!en.dead && Math.hypot(en.x-W/2, en.y-(firewallY()+65)) < 130+en.r)
       damageEnemy(en, S.stillRootsDps*e.dmgMul, 'wood'); } }
   if (S.fwRegen) gainFw(S.fwRegen*dt);
@@ -2027,39 +2061,44 @@ function update(dt){
     }
     G.zones = G.zones.filter(z=>z.life>0);
   }
-  // searing area aura: tick damage to anything near any orb (fire element,
-  // wheel applies in damageEnemy). one tick per enemy regardless of how many
-  // auras overlap it — more orbs = more coverage, not stacked dps.
-  if (S.searing){
-    G.auraTimer = (G.auraTimer==null?0.25:G.auraTimer) - dt;
-    G.auraPulseT = Math.max(0, (G.auraPulseT||0) - dt);
-    if (S.auraPulseInterval){
-      G.auraPulseTimer = (G.auraPulseTimer==null?S.auraPulseInterval:G.auraPulseTimer) - dt;
-      if (G.auraPulseTimer<=0){
-        G.auraPulseTimer = S.auraPulseInterval; G.auraPulseT = 0.6;
-        const pr = S.auraRadius * S.auraPulseMul;
+  // searing aura (oz round 20 split): the rare searing ORB carries the
+  // aura alone; epic searing AREA generalizes it to every orb (fire
+  // conversion tradeoff in hit code). one tick per enemy regardless of
+  // overlapping auras — more carriers = more coverage, not stacked dps.
+  {
+    const carriers = auraCarriers();
+    if (carriers.length){
+      const ap = auraParams();
+      G.auraTimer = (G.auraTimer==null?0.25:G.auraTimer) - dt;
+      G.auraPulseT = Math.max(0, (G.auraPulseT||0) - dt);
+      if (ap.pulseInterval){
+        G.auraPulseTimer = (G.auraPulseTimer==null?ap.pulseInterval:G.auraPulseTimer) - dt;
+        if (G.auraPulseTimer<=0){
+          G.auraPulseTimer = ap.pulseInterval; G.auraPulseT = 0.6;
+          const pr = ap.radius * ap.pulseMul;
+          for (const en of G.enemies){
+            if (en.dead) continue;
+            if (carriers.some(b=>Math.hypot(b.x-en.x,b.y-en.y) < pr+en.r)){
+              damageEnemy(en, ap.pulseDmg*e.dmgMul, 'fire');
+              if (ap.pulseIgnite && !en.dead) igniteEnemy(en, 1.4);
+            }
+          }
+          for (const b of carriers) burst(b.x, b.y, 'fire', 4, pr); // pulse/nova ring per carrier
+        }
+      }
+      if (G.auraTimer<=0){
+        G.auraTimer = 0.25;
+        const ar = auraRadiusNow();
         for (const en of G.enemies){
           if (en.dead) continue;
-          if (G.balls.some(b=>Math.hypot(b.x-en.x,b.y-en.y) < pr+en.r)){
-            damageEnemy(en, S.auraPulseDmg*e.dmgMul, 'fire');
-            if (S.auraPulseIgnite && !en.dead) igniteEnemy(en, 1.4);
-          }
+          if (!carriers.some(b=>Math.hypot(b.x-en.x,b.y-en.y) < ar+en.r)) continue;
+          let dmg = ap.dps*0.25*e.dmgMul;
+          if (en.burn>0) dmg *= 1 + ap.burnBonus;
+          damageEnemy(en, dmg, 'fire', { quiet:true });
+          if (!en.dead && rng() < ap.ignite) igniteEnemy(en, 1);
         }
-        for (const b of G.balls) burst(b.x, b.y, 'fire', 4, pr); // searing pulse/nova ring per orb
       }
-    }
-    if (G.auraTimer<=0){
-      G.auraTimer = 0.25;
-      const ar = auraRadiusNow();
-      for (const en of G.enemies){
-        if (en.dead) continue;
-        if (!G.balls.some(b=>Math.hypot(b.x-en.x,b.y-en.y) < ar+en.r)) continue;
-        let dmg = S.auraDps*0.25*e.dmgMul;
-        if (en.burn>0) dmg *= 1 + S.auraBurnBonus;
-        damageEnemy(en, dmg, 'fire', { quiet:true });
-        if (!en.dead && rng() < S.auraIgnite) igniteEnemy(en, 1);
-      }
-    }
+    } else G.auraPulseT = 0;
   }
   repulsionFieldTick(dt);
   // ducks // visual-site: secret-duck (secret line): wander and peck; tier 4 = giant duck demolition
@@ -2129,7 +2168,7 @@ function update(dt){
           if (b.lvl>=5){ en.slow=Math.max(en.slow,0.4); en.slowPct=Math.max(en.slowPct,0.3); } }
       }
     }
-    if (b.def.aoe?.mode==='aura'){ // orb-carried aura (glacier chill ring)
+    if (b.def.aoe?.mode==='aura' && b.def.aoe.radius>0 && b.def.id!=='searingorb'){ // orb-carried aura (glacier chill ring)
       b.auraT = (b.auraT||0) - dt;
       if (b.auraT<=0){ b.auraT = 0.3;
         const ar = b.def.aoe.radius * (b.lvl>=2?1.3:1);
@@ -2215,7 +2254,7 @@ function update(dt){
             if (o!==en && (o.affinity==='dark'||o.affinity==='void'))
               damageEnemy(o, b.dmg*0.7*e.dmgMul, 'holy');
           }
-          burst(en.x, en.y, 'holy', 12, pr); // halo aoe burst ring at true radius
+          burst(en.x, en.y, 'holy', 12); burstFx(en.x, en.y, 'holy', pr, {kind:'spokes'}); // halo ✚ spokes to true radius
         }
         if (def.id==='umbra' && !en.dead)
           applyCurse(en, b.lvl>=3?2:1, b.lvl);
@@ -2231,8 +2270,8 @@ function update(dt){
           if (fz && rng()<fz){ en.frozen = Math.max(en.frozen||0, 1);
             addText(en.x, en.y-en.r-8, '❄ frozen', elColor('frost')); }
         }
-        if (S.knockbackBonus>0 && !en.dead){ // repulsion field spiral pulse
-          burstFx(en.x, en.y, 'air', 46);
+        if (S.knockbackBonus>0 && !en.dead){ // on-hit knockback marker; field ring already exists
+          glyphPop(en.x, en.y, 'air', '🜁');
           attrText('repulsion', en.x, en.y-en.r-14, '🜁 repulsion', elColor('air'));
         }
         if (S.freezeChance>0 && en.chill>0 && !en.dead)
@@ -2246,7 +2285,7 @@ function update(dt){
             if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<70) shove(o, kb*0.6);
           if (S.seismic || (def.id==='boulder' && b.lvl>=5)){
             const slam = (S.seismic||10) * e.dmgMul;
-            burst(en.x, en.y, 'earth', 8, S.seismic&&b.lvl>=2?84:64); // seismic slam ring
+            burst(en.x, en.y, 'earth', 8); burstFx(en.x, en.y, 'earth', S.seismic&&b.lvl>=2?84:64, {kind:'cracks'}); // seismic fissures
             for (const o of G.enemies)
               if (o!==en && !o.dead && Math.hypot(o.x-en.x,o.y-en.y)<(S.seismic&&b.lvl>=2?84:64)){
                 damageEnemy(o, slam, 'earth');
@@ -2455,6 +2494,8 @@ function update(dt){
   G.particles = G.particles.filter(p=>p.life>0);
   for (const f of (G.burstsFx||[])) f.t += dt;
   if (G.burstsFx) G.burstsFx = G.burstsFx.filter(f=>f.t<f.dur);
+  for (const f of (G.popsFx||[])) f.t += dt;
+  if (G.popsFx) G.popsFx = G.popsFx.filter(f=>f.t<f.dur);
   for (const t of G.texts){ t.life-=dt; t.y-=34*dt; }
   G.texts = G.texts.filter(t=>t.life>0);
   G.shake = Math.max(0, G.shake - dt*22);
@@ -2466,7 +2507,7 @@ function update(dt){
   if (S.hexTick){ G.hexTimer = (G.hexTimer==null?3:G.hexTimer) - dt;
     if (G.hexTimer<=0){ G.hexTimer = 3;
       for (const o of G.enemies) if (!o.dead && o.curseStacks>0){
-        burstFx(o.x, o.y, 'dark', 44);
+        glyphPop(o.x, o.y, 'dark', '☾'); // single-target tick, no radius
         damageEnemy(o, S.hexPulse*0.8*e.dmgMul, 'dark', { quiet:true }); } } }
   if (S.meditateXp && G.stillTime*S.meditateRate>=2) gainXp(S.meditateXp*dt*2);
   checkUltimates(dt);
@@ -2502,13 +2543,28 @@ function repulsionFieldTick(dt){
       attrText('repulsion-field', en.x, en.y-en.r-14, '🜁 repulsion field', elColor('air'));
   }
 }
+function auraCarriers(){
+  if (!G) return [];
+  // searing area: every orb. searing orb alone: only its own balls.
+  return S.searing ? G.balls : G.balls.filter(b=>b.def.id==='searingorb');
+}
+function auraParams(){
+  if (S.searing) return { radius:S.auraRadius, dps:S.auraDps, ignite:S.auraIgnite,
+    burnBonus:S.auraBurnBonus, pulseInterval:S.auraPulseInterval,
+    pulseMul:S.auraPulseMul, pulseDmg:S.auraPulseDmg, pulseIgnite:S.auraPulseIgnite };
+  const lvl = G.orbsOwned.searingorb||1;
+  return { radius:40*(lvl>=2?1.25:1)+(lvl>=5?8:0), dps:7*(1+0.35*(lvl-1)),
+    ignite:0.35, burnBonus:lvl>=3?0.35:0,
+    pulseInterval:lvl>=4?3:0, pulseMul:1.9, pulseDmg:12, pulseIgnite:lvl>=5 };
+}
 function auraRadiusNow(){
-  if (!S.searing) return 0;
-  if (G.auraPulseT>0 && S.auraPulseMul>1){
+  if (!auraCarriers().length && !S.searing && !G.orbsOwned.searingorb) return 0;
+  const ap = auraParams();
+  if (G.auraPulseT>0 && ap.pulseMul>1){
     const k = 1 - Math.abs(G.auraPulseT/0.6*2-1); // 0→1→0 over the pulse
-    return S.auraRadius * (1 + (S.auraPulseMul-1)*k);
+    return ap.radius * (1 + (ap.pulseMul-1)*k);
   }
-  return S.auraRadius;
+  return ap.radius;
 }
 function igniteEnemy(en, dpsMul){
   en.burn = Math.max(en.burn, 2.2);
@@ -2723,11 +2779,11 @@ const VISUAL_COVERAGE = {
   aegis:'orb-shape', venom:'orb-shape', boomerang:'orb-shape', siphon:'tether',
   thornseed:'orb-shape', halo:'burst-fx', umbra:'orb-shape', frostbite:'orb-shape',
   glacier:'orb-shape', boulder:'orb-shape', shrapnel:'orb-shape', tesla:'orb-shape',
-  gust:'orb-shape', chaosorb:'orb-shape', fireburst:'burst-fx', lodestone:'orb-shape',
+  gust:'orb-shape', chaosorb:'orb-shape', fireburst:'burst-fx', searingorb:'orb-shape', lodestone:'orb-shape',
   sprout:'orb-shape',
   sudo:'launcher-cues', overclock:'passive-visuals', entropy:'launcher-cues',
   plating:'firewall-cues', fortress:'passive-visuals', thorns:'firewall-cues',
-  rooted:'launcher-cues', chainrxn:'burst-fx', 'searing area':'orb-shape', napalm:'pool-zones',
+  rooted:'launcher-cues', chainrxn:'glyph-pop', 'searing area':'orb-shape', napalm:'pool-zones',
   'deep roots':'passive-visuals', photosynthesis:'passive-visuals', canopy:'passive-visuals',
   fang:'tether', checksum:'launcher-cues', echo:'launcher-cues', gc:'passive-visuals',
   bloodpact:'passive-visuals', rainbow:'passive-visuals', monoculture:'passive-visuals',
@@ -2735,7 +2791,7 @@ const VISUAL_COVERAGE = {
   'blood tithe':'launcher-cues', fork:'launcher-cues', repulsion:'launcher-cues',
   permafrost:'enemy-cues', static:'launcher-cues', seismic:'burst-fx',
   harvest:'launcher-cues', backfire:'burst-fx', ascension:'burst-fx',
-  meditation:'launcher-cues', hexres:'burst-fx', bloodlust:'launcher-cues',
+  meditation:'launcher-cues', hexres:'glyph-pop', bloodlust:'launcher-cues',
   longgame:'launcher-cues', desperation:'launcher-cues', crowd:'launcher-cues',
   attunement:'launcher-cues', loadeddice:'launcher-cues',
   rmrf:'curse-cues', techdebt:'curse-cues', duck:'secret-duck',
@@ -2752,12 +2808,16 @@ function renderPassiveVisuals(fy, pts){ // visual-site: passive-visuals
   const lx = G.launcherX*W, ly = launcherY();
   ctx.textAlign='center';
   let n;
-  if ((n=lvl('overclock'))){ // gear teeth ring spinning around launcher
-    ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3; ctx.setLineDash([4,7]);
-    ctx.beginPath(); ctx.arc(lx,ly,30+n*2,settings.reduced?0:G.t*3,settings.reduced?7:G.t*3+7);
-    ctx.stroke(); ctx.setLineDash([]);
+  if ((n=lvl('overclock'))){ // gear teeth ticks, no full circle
+    ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3;
+    const teeth=8+n, rot=settings.reduced?0:G.t*3;
+    for (let i=0;i<teeth;i++){ const a=rot+i*Math.PI*2/teeth;
+      ctx.beginPath();
+      ctx.moveTo(lx+Math.cos(a)*(26+n), ly+Math.sin(a)*(26+n));
+      ctx.lineTo(lx+Math.cos(a)*(34+n*2), ly+Math.sin(a)*(34+n*2));
+      ctx.stroke(); }
     ctx.fillStyle='#ffd24d'; ctx.font='bold 13px monospace';
-    ctx.fillText('⚙', lx+34+n*2, ly-22);
+    ctx.fillText('⚙', lx+40+n*2, ly-22);
   }
   if ((n=lvl('fortress'))){ // crenellated battlements along firewall
     ctx.fillStyle=elColor('shield');
@@ -2803,17 +2863,15 @@ function renderPassiveVisuals(fy, pts){ // visual-site: passive-visuals
     ctx.strokeStyle=elColor('poison'); ctx.lineWidth=2; ctx.setLineDash([6,4]);
     ctx.beginPath(); ctx.moveTo(8,fy+36); ctx.lineTo(W-8,fy+36); ctx.stroke(); ctx.setLineDash([]);
   }
-  if ((n=lvl('rainbow'))){ // prism arc: element glyphs in spectrum order
+  if ((n=lvl('rainbow'))){ // element glyph row along firewall (was screen-spanning arcs)
     const els=Object.keys(pts).filter(k=>pts[k]>0);
-    ctx.lineWidth=3;
+    ctx.font='bold 16px monospace';
     els.forEach((el,i)=>{
-      ctx.strokeStyle=elColor(el); ctx.setLineDash(i%2?[9,6]:[]);
-      ctx.beginPath(); ctx.arc(W/2,H+40,W*0.62-i*13,Math.PI*1.15,Math.PI*1.85); ctx.stroke();
-      ctx.fillStyle=elColor(el); ctx.font='bold 14px monospace';
-      const a=Math.PI*1.5; ctx.fillText(ELEMENTS[el].glyph,
-        W/2+Math.cos(a)*(W*0.62-i*13), H+40+Math.sin(a)*(W*0.62-i*13));
+      const x=W/2+(i-(els.length-1)/2)*30;
+      ctx.fillStyle=elColor(el);
+      ctx.fillText(ELEMENTS[el].glyph, x, fy+58);
+      ctx.fillRect(x-9, fy+63, 18, 3);
     });
-    ctx.setLineDash([]);
   }
   if ((n=lvl('monoculture'))){ // single-element banner: repeated glyph row
     const el=deepestElement();
@@ -2976,16 +3034,17 @@ function renderLauncherCues(lx, ly, pts){ // visual-site: launcher-cues
       ctx.beginPath(); ctx.roundRect(lx-tw/2-7,y-12,tw+14,17,8); ctx.fill();
       ctx.fillStyle='#d7e3f4'; ctx.fillText(row,lx,y); });
   }
-  // meditation: concentric rings tighten while still (ungated from rooted)
+  // meditation: one ring + ☀ pips filling while still (ungated from rooted)
   if (S.meditateDmg && G.stillTime>0.3){
     const active = G.stillTime*S.meditateRate>=2;
     ctx.strokeStyle=elColor('holy'); ctx.lineWidth=active?3:2;
-    for (let i=0;i<3;i++){ const r=20+i*11-clamp(G.stillTime*2,0,9);
-      ctx.setLineDash(i%2?[6,5]:[]);
-      ctx.beginPath(); ctx.arc(lx,ly,Math.max(8,r),0,7); ctx.stroke(); }
-    ctx.setLineDash([]);
-    if (active){ ctx.fillStyle=elColor('holy'); ctx.font='bold 13px monospace';
-      ctx.fillText('☀ meditation', lx, ly-64); }
+    const r=Math.max(18, 30-clamp(G.stillTime*2,0,10));
+    ctx.beginPath(); ctx.arc(lx,ly,r,0,7); ctx.stroke();
+    ctx.fillStyle=elColor('holy'); ctx.font='bold 13px monospace';
+    const np=clamp(Math.floor(G.stillTime*S.meditateRate),1,5);
+    for (let i=0;i<np;i++){ const a=-Math.PI/2+i*Math.PI*2/5;
+      ctx.fillText('☀', lx+Math.cos(a)*(r+11), ly+Math.sin(a)*(r+11)+5); }
+    if (active) ctx.fillText('☀ meditation', lx, ly-64);
   }
   // echo ghost launcher(s) beside the real one, countdown arc to next echo
   if (S.echo){
@@ -3003,14 +3062,11 @@ function renderLauncherCues(lx, ly, pts){ // visual-site: launcher-cues
       ctx.globalAlpha=1;
     }
   }
-  // fork(): double ring + ⑂
+  // fork(): ⑂ glyph pair flanking the launcher, no rings
   if (S.twinBonus||S.twinEvery){
-    ctx.strokeStyle=elColor('metal'); ctx.lineWidth=2.5;
-    ctx.beginPath(); ctx.arc(lx,ly,34,0,7); ctx.stroke();
-    ctx.setLineDash([7,5]);
-    ctx.beginPath(); ctx.arc(lx,ly,40,0,7); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle=elColor('metal'); ctx.font='bold 16px monospace';
-    ctx.fillText('⑂', lx, ly-46);
+    ctx.fillStyle=elColor('metal'); ctx.font='bold 19px monospace';
+    ctx.fillText('⑂', lx-38, ly+6);
+    ctx.fillText('⑂', lx+38, ly+6);
   }
   // sudo: # glyphs orbit the launcher
   const sudoLvl = G.picks.find(p=>p.id==='sudo')?.lvl||0;
@@ -3037,12 +3093,7 @@ function renderLauncherCues(lx, ly, pts){ // visual-site: launcher-cues
     ctx.beginPath(); ctx.arc(lx,ly,R,0,7); ctx.fill();
     ctx.globalAlpha = 0.85; ctx.strokeStyle = ac; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(lx,ly,R,0,7); ctx.stroke();
-    if (!settings.reduced){ // expanding echo: shows the push direction
-      const ph = (G.t*0.45)%1;
-      ctx.globalAlpha = 0.35*(1-ph); ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(lx,ly,R*(0.25+0.75*ph),0,7); ctx.stroke();
-    } else { ctx.globalAlpha = 0.4; ctx.setLineDash([8,7]); ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(lx,ly,R*0.66,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    // no echo ring (round 20): chevrons carry push direction
     ctx.globalAlpha = 0.9; ctx.lineWidth = 2.5;
     const nCh = 12, rot = settings.reduced ? 0 : G.t*0.25;
     for (let i=0;i<nCh;i++){
@@ -3119,8 +3170,7 @@ function renderPowerups(){
       ctx.strokeStyle=pu.rarity==='anomalous'?'#ff9de2':'#a8e6ff'; ctx.lineWidth=shellW;
       ctx.setLineDash(pu.rarity==='common'?[8,5]:pu.rarity==='rare'?[5,4]:pu.rarity==='epic'?[3,3]:[]);
       ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r,0,7); ctx.stroke(); ctx.setLineDash([]);
-      ctx.lineWidth=1.8; ctx.setLineDash([4,5]);
-      ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r+5,0,7); ctx.stroke(); ctx.setLineDash([]);
+      // no outer echo ring (round 20)
       // cracks: stage 1 below 66%, stage 2 below 33%
       const stage = frac<0.33?2:frac<0.66?1:0;
       if (stage){
@@ -3137,12 +3187,18 @@ function renderPowerups(){
       ctx.fillStyle='#a8e6ff'; ctx.fillRect(pu.x-24,pu.y-pu.r-18,48*frac,6);
       ctx.strokeStyle='#d7e3f4'; ctx.lineWidth=1; ctx.strokeRect(pu.x-24,pu.y-pu.r-18,48,6);
     } else {
-      // exposed core: pulsing double ring (static under reduced motion)
+      // exposed core: single ring + inward chevrons (static under reduced motion)
       const pulse = settings.reduced?0:Math.sin(G.t*7)*3;
       ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3.5;
       ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r-2+pulse,0,7); ctx.stroke();
-      ctx.setLineDash([6,5]); ctx.lineWidth=2;
-      ctx.beginPath(); ctx.arc(pu.x,pu.y,pu.r+6+pulse,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.lineWidth=2.5;
+      for (let i=0;i<4;i++){ const a=i*Math.PI/2+(settings.reduced?0:G.t*1.5);
+        const ca=Math.cos(a), sa=Math.sin(a), rr=pu.r+9+pulse;
+        ctx.beginPath();
+        ctx.moveTo(pu.x+ca*(rr+8)-sa*6, pu.y+sa*(rr+8)+ca*6);
+        ctx.lineTo(pu.x+ca*rr, pu.y+sa*rr);
+        ctx.lineTo(pu.x+ca*(rr+8)+sa*6, pu.y+sa*(rr+8)-ca*6);
+        ctx.stroke(); }
       ctx.fillStyle='#ffd24d'; ctx.font='bold 12px monospace';
       ctx.fillText('hit core!', pu.x, pu.y-pu.r-14);
     }
@@ -3243,18 +3299,18 @@ function render(){
     ctx.fillStyle = '#ffd24d'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
     ctx.fillText(gl.glyph, gl.x, gl.y+6);
   }
-  // aoe pool zones: // visual-site: pool-zones disc + glyphs. outer ring = TRUE radius (solid, always);
-  // inner dashed ring shrinks with remaining life (time, not radius).
+  // aoe pool zones: // visual-site: pool-zones disc + glyphs. outer ring = TRUE radius;
+  // glyph count = remaining life (no inner ring, round 20).
   for (const z of (G.zones||[])){
     const zc = elColor(z.element), frac = clamp(z.life/(z.max||z.life),0,1);
     ctx.globalAlpha = 0.26+0.20*frac; ctx.fillStyle = zc;
     ctx.beginPath(); ctx.arc(z.x,z.y,z.r,0,7); ctx.fill(); ctx.globalAlpha=1;
     ctx.strokeStyle = zc; ctx.lineWidth=3;
     ctx.beginPath(); ctx.arc(z.x,z.y,z.r,0,7); ctx.stroke();
-    ctx.lineWidth=2; ctx.setLineDash([6,5]);
-    ctx.beginPath(); ctx.arc(z.x,z.y,Math.max(2,z.r*frac),0,7); ctx.stroke(); ctx.setLineDash([]);
+    // remaining life = glyph count (6 -> 1), no inner ring
     ctx.fillStyle = zc; ctx.font='bold 15px monospace'; ctx.textAlign='center';
-    for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*0.8);
+    const ng = Math.max(1, Math.ceil(frac*6));
+    for (let i=0;i<ng;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*0.8);
       ctx.fillText(ELEMENTS[z.element].glyph, z.x+Math.cos(a)*z.r*0.72, z.y+Math.sin(a)*z.r*0.72+5); }
     ctx.fillText(ELEMENTS[z.element].glyph, z.x, z.y+5);
   }
@@ -3271,11 +3327,9 @@ function render(){
       ctx.fillStyle='#ffd24d'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
       ctx.fillText('⚑ speed aura', en.x, en.y-116);
     }
-    if (en.affixes.some(a=>a.warded)){
+    if (en.affixes.some(a=>a.warded)){ // one ring: it negates statuses, area-ish contract
       ctx.strokeStyle='#e6eefc'; ctx.lineWidth=3;
       ctx.beginPath(); ctx.arc(en.x,en.y,en.r+9,0,7); ctx.stroke();
-      ctx.setLineDash([4,4]); ctx.lineWidth=2;
-      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+14,0,7); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle='#e6eefc'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
       ctx.fillText('⛨', en.x, en.y-en.r-20);
     }
@@ -3295,27 +3349,25 @@ function render(){
         ctx.lineTo(en.x+Math.cos(a+0.35)*(en.r+2), en.y+Math.sin(a+0.35)*(en.r+2));
         ctx.fill(); }
     }
-    if (en.affixes.some(a=>a.regen) && en.hp<en.maxHp){
-      ctx.strokeStyle='#9fe8c1'; ctx.lineWidth=2.5; ctx.setLineDash([6,5]);
-      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+7,settings.reduced?0:G.t*2,settings.reduced?7:G.t*2+7);
-      ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle='#9fe8c1'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
-      ctx.fillText('↻', en.x-en.r-8, en.y+5);
+    if (en.affixes.some(a=>a.regen) && en.hp<en.maxHp){ // ↻ badge + heal ticks rising
+      ctx.fillStyle='#9fe8c1'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
+      ctx.fillText('↻', en.x-en.r-9, en.y+5);
+      ctx.font='bold 12px monospace';
+      for (let i=0;i<3;i++){ const ph=settings.reduced?0.5:((G.t*0.9+i/3)%1);
+        ctx.globalAlpha=1-ph;
+        ctx.fillText('+', en.x+(i-1)*10, en.y-en.r-4-ph*16); }
+      ctx.globalAlpha=1;
     }
-    if (en.affixes.some(a=>a.vampHeal)){
-      ctx.strokeStyle='#ff7ad9'; ctx.lineWidth=2.5; ctx.setLineDash([3,6]);
-      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+7,0,7); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle='#ff7ad9'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
-      ctx.fillText('♥', en.x+en.r+9, en.y-en.r);
+    if (en.affixes.some(a=>a.vampHeal)){ // ♥ badge; tether draws on actual heal (impact text)
+      ctx.fillStyle='#ff7ad9'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
+      ctx.fillText('♥', en.x+en.r+10, en.y-en.r);
     }
-    if (en.boss){ // distinct boss identity // visual-site: boss-cues: shape from data + rings + glyph
+    if (en.boss){ // distinct boss identity // visual-site: boss-cues: shape + one ring (mega two)
       ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3.5;
       ctx.beginPath(); ctx.arc(en.x,en.y,en.r+10,0,7); ctx.stroke();
-      ctx.setLineDash([10,7]); ctx.lineWidth=2.5;
-      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+18,settings.reduced?0:G.t*0.8,settings.reduced?7:G.t*0.8+7);
-      ctx.stroke(); ctx.setLineDash([]);
-      if (en.mega){ ctx.setLineDash([3,6]);
-        ctx.beginPath(); ctx.arc(en.x,en.y,en.r+27,0,7); ctx.stroke(); ctx.setLineDash([]); }
+      if (en.mega){ ctx.setLineDash([10,7]); ctx.lineWidth=2.5;
+        ctx.beginPath(); ctx.arc(en.x,en.y,en.r+19,settings.reduced?0:G.t*0.8,settings.reduced?7:G.t*0.8+7);
+        ctx.stroke(); ctx.setLineDash([]); }
       if (en.def.id==='memleak' && en.hp<en.maxHp){ // regen cue: ↻ + heal ticks
         ctx.fillStyle='#9fe8c1'; ctx.font='bold 17px monospace'; ctx.textAlign='center';
         ctx.fillText('↻ regenerating', en.x, en.y-en.r-44);
@@ -3354,17 +3406,22 @@ function render(){
     if (en.slow>0){ ctx.strokeStyle=elColor('wood'); ctx.lineWidth=2.5;
       ctx.beginPath(); ctx.moveTo(en.x-en.r,en.y+en.r); ctx.lineTo(en.x,en.y+en.r+10);
       ctx.lineTo(en.x+en.r,en.y+en.r); ctx.stroke(); }
-    if (en.armor>0){ ctx.strokeStyle='#cfd8e6'; ctx.setLineDash([4,4]);
-      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+4,0,7); ctx.stroke(); ctx.setLineDash([]); }
-    if (en.affixes.some(a=>a.phased)){ // phased-out phase reads as ghosted + ◐
+    if (en.armor>0){ // plating arc segments on body edge, count = armor
+      ctx.strokeStyle='#cfd8e6'; ctx.lineWidth=4;
+      const segs=clamp(Math.ceil(en.armor/14),1,6);
+      for (let i=0;i<segs;i++){ const a0=-Math.PI/2+i*Math.PI*2/6;
+        ctx.beginPath(); ctx.arc(en.x,en.y,en.r+3,a0+0.12,a0+Math.PI*2/6-0.12); ctx.stroke(); } }
+    if (en.affixes.some(a=>a.phased)){ // ghost alpha + ◐ badge, no ring
       const phasedOut = Math.floor(G.t*0.7+(en.seed||0))%2===0;
-      ctx.strokeStyle='#cfd8e6'; ctx.lineWidth=2; ctx.setLineDash(phasedOut?[2,4]:[8,4]);
-      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+6,0,7); ctx.stroke(); ctx.setLineDash([]);
-      if (phasedOut){ ctx.fillStyle='#cfd8e6'; ctx.font='bold 13px monospace';
-        ctx.fillText('◐', en.x, en.y-en.r-16); } }
-    if (en.affixes.some(a=>a.antiStall)){ // dashed double ring: horde-adapted, readable in grayscale
-      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2; ctx.setLineDash([3,5]);
-      ctx.beginPath(); ctx.arc(en.x,en.y,en.r+8,0,7); ctx.stroke(); ctx.setLineDash([]); }
+      if (phasedOut){ ctx.globalAlpha=0.45; ctx.fillStyle='#cfd8e6';
+        ctx.beginPath(); ctx.arc(en.x,en.y,en.r+3,0,7); ctx.fill(); ctx.globalAlpha=1;
+        ctx.font='bold 15px monospace'; ctx.textAlign='center';
+        ctx.fillText('◐ phased', en.x, en.y-en.r-16); }
+      else { ctx.fillStyle='#cfd8e6'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
+        ctx.fillText('◐', en.x+en.r+9, en.y+5); } }
+    if (en.affixes.some(a=>a.antiStall)){ // ⇓⊘ badge, no ring
+      ctx.fillStyle='#ffd24d'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
+      ctx.fillText(en.affixes.filter(a=>a.antiStall).map(a=>a.glyph).join(''), en.x-en.r-10, en.y-en.r); }
     if (en.elite || en.hp<en.maxHp){
       const w = en.r*2, frac = clamp(en.hp/en.maxHp,0,1);
       ctx.fillStyle='#0d1420'; ctx.fillRect(en.x-w/2, en.y-en.r-9, w, 5);
@@ -3378,21 +3435,25 @@ function render(){
     ctx.font='24px monospace'; ctx.textAlign='center'; ctx.fillText('🦆', d.x, d.y);
   }
   if (G.giantDuckDone && G.t<999 && false) {}
-  // searing area aura: dashed ring at true radius + triangle glyphs on the
-  // circumference (pattern/glyph identity, not color alone). pulse thickens.
-  if (S.searing){
-    const ar = auraRadiusNow(), pulsing = G.auraPulseT>0;
-    const fc = elColor('fire');
-    for (const b of G.balls){
-      ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7);
-      ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.8:0.42;
-      ctx.lineWidth = pulsing?3:1.6; ctx.setLineDash([7,5]); ctx.stroke(); ctx.setLineDash([]);
-      ctx.globalAlpha = pulsing?0.14:0.07; ctx.fillStyle = fc;
-      ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
-      const n = 4, rot = settings.reduced ? 0 : G.t*1.6;
-      for (let i=0;i<n;i++){
-        const a = rot + i*Math.PI*2/n;
-        drawShape('triangle', b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar, pulsing?6:4.5, fc);
+  // searing aura: faint true-radius ring (area is honest, oz) + flame
+  // ticks at cardinal points carry identity. carriers = searing orb balls,
+  // or every ball under searing area. pulse ring stronger (event, not state).
+  {
+    const carriers = auraCarriers();
+    if (carriers.length){
+      const ar = auraRadiusNow(), pulsing = G.auraPulseT>0;
+      const fc = elColor('fire');
+      for (const b of carriers){
+        ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7);
+        ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.75:0.20;
+        ctx.lineWidth = pulsing?3:1.4; ctx.stroke();
+        ctx.globalAlpha = pulsing?0.10:0.035; ctx.fillStyle = fc;
+        ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+        const rot = settings.reduced ? 0 : G.t*1.6;
+        for (let i=0;i<4;i++){
+          const a = rot + i*Math.PI/2;
+          drawShape('triangle', b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar, pulsing?6.5:5, fc);
+        }
       }
     }
   }
@@ -3403,22 +3464,32 @@ function render(){
       ctx.beginPath(); b.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.stroke(); ctx.globalAlpha=1; }
     ctx.globalAlpha = b.ghost?0.55:1;
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
-    if (b.def.aoe?.mode==='aura'){ const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
+    if (b.def.aoe?.mode==='aura' && b.def.aoe.radius>0 && b.def.id!=='searingorb'){
+      const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
       const ac=elColor(b.def.aoe.element);
-      ctx.globalAlpha=0.10; ctx.fillStyle=ac;
-      ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.fill(); ctx.globalAlpha=1;
-      ctx.strokeStyle=ac; ctx.lineWidth=2.5; ctx.setLineDash([7,5]);
-      ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.stroke(); ctx.setLineDash([]);
+      // ❄ edge ticks at true radius, no fill, no full ring
+      ctx.strokeStyle=ac; ctx.lineWidth=2.5;
       ctx.fillStyle=ac; ctx.font='bold 14px monospace'; ctx.textAlign='center';
-      for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*1.4);
-        ctx.fillText(ELEMENTS[b.def.aoe.element].glyph, b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar+5); } }
+      for (let i=0;i<8;i++){ const a=i*Math.PI/4 + (settings.reduced?0:G.t*1.4);
+        ctx.beginPath();
+        ctx.moveTo(b.x+Math.cos(a)*(ar-7), b.y+Math.sin(a)*(ar-7));
+        ctx.lineTo(b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar);
+        ctx.stroke();
+        if (i%2===0) ctx.fillText(ELEMENTS[b.def.aoe.element].glyph,
+          b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar+5); } }
     if (b.def.magnet || powerActive('magnet')){
       const mr=Math.max(b.def.magnet?b.def.magnet*(b.lvl>=2?1.4:1):0, powerActive('magnet')?90:0);
-      ctx.globalAlpha=0.6;
-      ctx.strokeStyle=elColor('metal'); ctx.lineWidth=2; ctx.setLineDash([3,6]);
-      ctx.beginPath(); ctx.arc(b.x,b.y,mr,0,7); ctx.stroke(); ctx.setLineDash([]);
-      // drag lines to enemies actually being pulled (cap 8)
-      ctx.lineWidth=2; ctx.setLineDash([4,4]); let drawn=0;
+      ctx.globalAlpha=0.75;
+      ctx.strokeStyle=elColor('metal'); ctx.lineWidth=2.5;
+      // inward chevrons at true radius edge, no ring; drag lines say the rest
+      for (let i=0;i<8;i++){ const a=i*Math.PI/4+(settings.reduced?0:G.t*0.9);
+        const ca=Math.cos(a), sa=Math.sin(a), tx=b.x+ca*mr, ty=b.y+sa*mr;
+        ctx.beginPath();
+        ctx.moveTo(tx+ca*10-sa*7, ty+sa*10+ca*7);
+        ctx.lineTo(tx, ty);
+        ctx.lineTo(tx+ca*10+sa*7, ty+sa*10-ca*7);
+        ctx.stroke(); }
+      ctx.setLineDash([4,4]); let drawn=0;
       for (const en of G.enemies){
         if (en.dead || drawn>=8) continue;
         if (Math.hypot(en.x-b.x,en.y-b.y)>mr) continue;
@@ -3427,12 +3498,10 @@ function render(){
       ctx.setLineDash([]); ctx.globalAlpha=1;
       ctx.fillStyle=elColor('metal'); ctx.font='bold 13px monospace'; ctx.textAlign='center';
       ctx.fillText('金 magnet', b.x, b.y-mr-6); }
-    if (b.def.id==='umbra'){ // curse-on-touch radius readable (aoe radius 0 in data)
-      ctx.strokeStyle=elColor('dark'); ctx.lineWidth=2.5; ctx.setLineDash([6,5]);
-      ctx.beginPath(); ctx.arc(b.x,b.y,b.r+13,0,7); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle=elColor('dark'); ctx.font='bold 13px monospace'; ctx.textAlign='center';
+    if (b.def.id==='umbra'){ // ☾ glyphs only, no touch ring
+      ctx.fillStyle=elColor('dark'); ctx.font='bold 14px monospace'; ctx.textAlign='center';
       for (let i=0;i<4;i++){ const a=i*Math.PI/2+(settings.reduced?0:G.t*2);
-        ctx.fillText('☾', b.x+Math.cos(a)*(b.r+13), b.y+Math.sin(a)*(b.r+13)+5); } }
+        ctx.fillText('☾', b.x+Math.cos(a)*(b.r+12), b.y+Math.sin(a)*(b.r+12)+5); } }
     if (el==='chaos'){ ctx.fillStyle=elColor(b.rolled||'chaos'); ctx.font='bold 14px monospace'; ctx.textAlign='center';
       ctx.fillText(ELEMENTS[b.rolled||'chaos'].glyph, b.x, b.y-b.r-5); }
     if (S.searing && el!=='fire') // fire type marker on converted orbs
@@ -3469,27 +3538,106 @@ function render(){
     else { ctx.fillStyle=elColor(p.element); ctx.globalAlpha=p.life/p.max;
       ctx.fillRect(p.x-2,p.y-2,4,4); ctx.globalAlpha=1; }
   }
-  // aoe burst/nova rings: above enemies+balls, expanding to true radius,
-  // brief hold, fade. double ring (solid element + dashed light inner) +
-  // element glyphs on circumference + center glyph: pattern/glyph identity,
-  // protanomaly-safe, no strobing. reduced motion: static full-radius ring.
+  // aoe burst fx: above enemies+balls. kind decides silhouette (round 20):
+  // ring = true circular area; arc = downward segment (firewall-centered,
+  // nothing above the line can be hit); spokes = halo ✚ rays to true
+  // radius; cone = backfire retaliation fan; cracks = seismic fissures.
+  // glyph/pattern identity, protanomaly-safe, no strobing. reduced motion:
+  // static full-size shape, hold + fade.
   for (const f of (G.burstsFx||[])){
     const fc = elColor(f.element), glyph = ELEMENTS[f.element]?.glyph || '✸';
     const grow = settings.reduced ? 1 : clamp(f.t/0.18, 0, 1);
     const easeG = 1-(1-grow)*(1-grow);
     const rr = Math.max(3, f.r*easeG);
     const alpha = f.t<0.42 ? 1 : clamp(1-(f.t-0.42)/(f.dur-0.42), 0, 1);
-    ctx.globalAlpha = 0.11*alpha; ctx.fillStyle = fc;
-    ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.fill();
-    ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 3.5;
-    ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.stroke();
-    ctx.strokeStyle = '#f4f8ff'; ctx.lineWidth = 2; ctx.setLineDash([9,7]);
-    ctx.beginPath(); ctx.arc(f.x,f.y,Math.max(2,rr-7),0,7); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = fc; ctx.font='bold 17px monospace'; ctx.textAlign='center';
-    const ng = clamp(Math.round(f.r/22), 5, 8), rot = settings.reduced?0:f.t*2.2;
-    for (let i=0;i<ng;i++){ const a=rot+i*Math.PI*2/ng;
-      ctx.fillText(glyph, f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr+6); }
-    ctx.font='bold 22px monospace'; ctx.fillText(glyph, f.x, f.y+8);
+    ctx.textAlign='center';
+    if (f.kind==='arc'){
+      // downward arc segment below firewall line + glyphs along it
+      ctx.globalAlpha = 0.10*alpha; ctx.fillStyle = fc;
+      ctx.beginPath(); ctx.moveTo(f.x,f.y);
+      ctx.arc(f.x,f.y,rr,Math.PI*0.08,Math.PI*0.92); ctx.closePath(); ctx.fill();
+      ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(f.x,f.y,rr,Math.PI*0.08,Math.PI*0.92); ctx.stroke();
+      ctx.strokeStyle = '#f4f8ff'; ctx.lineWidth = 2; ctx.setLineDash([9,7]);
+      ctx.beginPath(); ctx.arc(f.x,f.y,Math.max(2,rr-8),Math.PI*0.08,Math.PI*0.92);
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = fc; ctx.font='bold 17px monospace';
+      const ng = clamp(Math.round(f.r/26), 4, 7);
+      for (let i=0;i<ng;i++){ const a=Math.PI*(0.14+0.72*(ng===1?0.5:i/(ng-1)));
+        ctx.fillText(glyph, f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr+6); }
+      ctx.font='bold 22px monospace'; ctx.fillText(glyph, f.x, f.y+30);
+    } else if (f.kind==='spokes'){
+      ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 3.5;
+      ctx.fillStyle = fc; ctx.font='bold 16px monospace';
+      for (let i=0;i<8;i++){ const a=i*Math.PI/4+(settings.reduced?0:f.t*1.2);
+        ctx.beginPath();
+        ctx.moveTo(f.x+Math.cos(a)*rr*0.35, f.y+Math.sin(a)*rr*0.35);
+        ctx.lineTo(f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr);
+        ctx.stroke();
+        ctx.fillText(i%2?'✚':glyph, f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr+6); }
+      ctx.font='bold 22px monospace'; ctx.fillText('✚', f.x, f.y+8);
+    } else if (f.kind==='cone'){
+      // retaliation fan: apex at impact, opens downward, half-angle ~55°
+      const half = 0.96; // rad from vertical
+      ctx.globalAlpha = 0.14*alpha; ctx.fillStyle = fc;
+      ctx.beginPath(); ctx.moveTo(f.x,f.y);
+      ctx.arc(f.x,f.y,rr,Math.PI/2-half,Math.PI/2+half); ctx.closePath(); ctx.fill();
+      ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 3.5;
+      for (const sgn of [-1,1]){ const a=Math.PI/2+sgn*half;
+        ctx.beginPath(); ctx.moveTo(f.x,f.y);
+        ctx.lineTo(f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr); ctx.stroke(); }
+      ctx.beginPath(); ctx.arc(f.x,f.y,rr,Math.PI/2-half,Math.PI/2+half); ctx.stroke();
+      ctx.fillStyle = fc; ctx.font='bold 17px monospace';
+      for (let i=0;i<5;i++){ const a=Math.PI/2-half+ (2*half)*i/4;
+        ctx.fillText(glyph, f.x+Math.cos(a)*rr*0.8, f.y+Math.sin(a)*rr*0.8+6); }
+      ctx.font='bold 20px monospace'; ctx.fillText('✸', f.x, f.y+26);
+    } else if (f.kind==='cracks'){
+      // radial fissure polylines + glyphs; earth is not a sonar ping
+      ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 3;
+      ctx.fillStyle = fc; ctx.font='bold 15px monospace';
+      for (let i=0;i<7;i++){
+        const a=i*Math.PI*2/7 + (Math.sin(f.x*3+i*7)*0.2);
+        let px=f.x, py=f.y;
+        ctx.beginPath(); ctx.moveTo(px,py);
+        for (let k=1;k<=3;k++){
+          const d=rr*k/3, off=Math.sin(f.y+i*13+k*5)*rr*0.10;
+          px=f.x+Math.cos(a)*d-Math.sin(a)*off;
+          py=f.y+Math.sin(a)*d+Math.cos(a)*off;
+          ctx.lineTo(px,py);
+        }
+        ctx.stroke();
+        ctx.fillText(glyph, px, py+5);
+      }
+      ctx.font='bold 20px monospace'; ctx.fillText(glyph, f.x, f.y+7);
+    } else { // ring: true circular area
+      ctx.globalAlpha = 0.11*alpha; ctx.fillStyle = fc;
+      ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.fill();
+      ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.stroke();
+      ctx.strokeStyle = '#f4f8ff'; ctx.lineWidth = 2; ctx.setLineDash([9,7]);
+      ctx.beginPath(); ctx.arc(f.x,f.y,Math.max(2,rr-7),0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = fc; ctx.font='bold 17px monospace';
+      const ng = clamp(Math.round(f.r/22), 5, 8), rot = settings.reduced?0:f.t*2.2;
+      for (let i=0;i<ng;i++){ const a=rot+i*Math.PI*2/ng;
+        ctx.fillText(glyph, f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr+6); }
+      ctx.font='bold 22px monospace'; ctx.fillText(glyph, f.x, f.y+8);
+    }
+    ctx.globalAlpha = 1;
+  }
+  // glyph pops: event markers, glyph + spokes, NO radius ring (honesty pass)
+  for (const f of (G.popsFx||[])){
+    const fc = elColor(f.element);
+    const k = settings.reduced ? 1 : clamp(f.t/0.16,0,1);
+    const alpha = f.t<0.32 ? 1 : clamp(1-(f.t-0.32)/(f.dur-0.32),0,1);
+    const rr = 10 + 14*k;
+    ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 2.5;
+    for (let i=0;i<6;i++){ const a=i*Math.PI/3+0.4;
+      ctx.beginPath();
+      ctx.moveTo(f.x+Math.cos(a)*rr*0.55, f.y+Math.sin(a)*rr*0.55);
+      ctx.lineTo(f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr);
+      ctx.stroke(); }
+    ctx.fillStyle = fc; ctx.font='bold 19px monospace'; ctx.textAlign='center';
+    ctx.fillText(f.glyph, f.x, f.y+7);
     ctx.globalAlpha = 1;
   }
   // explosive shrapnel: dashed tracer + ✸ head, source -> firewall
@@ -3501,14 +3649,13 @@ function render(){
     ctx.fillStyle='#ff7a59'; ctx.font='bold 18px monospace'; ctx.textAlign='center';
     ctx.fillText('✸', sh.x, sh.y+6);
   }
-  // launcher + summoning ring + passive glyph orbit (visual delta)
+  // launcher + single summoning ring + passive glyph orbit (visual delta)
   const lx = G.launcherX*W, ly = launcherY();
   ctx.strokeStyle = elColor('void'); ctx.lineWidth=2;
   ctx.beginPath(); ctx.arc(lx,ly,30,0,7); ctx.stroke();
-  ctx.beginPath(); ctx.arc(lx,ly,38,0,7); ctx.strokeStyle='rgba(89,216,255,.35)'; ctx.stroke();
   for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*0.4);
     ctx.fillStyle=elColor('void'); ctx.font='11px monospace'; ctx.textAlign='center';
-    ctx.fillText('∅', lx+Math.cos(a)*38, ly+Math.sin(a)*38+4); }
+    ctx.fillText('∅', lx+Math.cos(a)*30, ly+Math.sin(a)*30+4); }
   // misaligned-barrel curse: deviation cone + wobbling barrel + ±N° label,
   // so off-center fire is readable before it happens (not color/motion alone;
   // reduced motion keeps cone+label, drops the wobble)
