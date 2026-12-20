@@ -222,7 +222,7 @@ function newRun(resume){
     combo:0, comboTimer:0, comboBest:0, comboHalveAt:-9,
     powerups:[], activePower:{}, powerNext:40, hordeBuffUntil:0, showerQueue:0, showerTimer:0,
     xpOrbs:[], xpFlyers:[], pointer:{x:0.5,y:0.5,active:false}, gcSweepX:-1, gcSweepPrevX:-1,
-    traits:{}, evoPending:null, customOrbs:{},
+    traits:{}, evoPending:null, customOrbs:{}, fusedParents:[],
   };
   G.seed = pendingSeed!=null ? pendingSeed>>>0 : (Math.random()*4294967296)>>>0;
   pendingSeed = null;
@@ -242,6 +242,11 @@ function newRun(resume){
   G.pointer = G.pointer || {x:0.5,y:0.5,active:false};
   G.traits = G.traits || {};
   G.customOrbs = G.customOrbs || {}; CUSTOM_ORBS = G.customOrbs;
+  // fusion consumption (oz screenshot): parents are gone for the run.
+  // old saves derive the consumed set from owned fused defs' parents.
+  G.fusedParents = [...new Set([...(G.fusedParents||[]),
+    ...Object.keys(G.orbsOwned).flatMap(id=>findDef(id)?.parents||[])])];
+  for (const pid of G.fusedParents){ delete G.orbsOwned[pid]; delete G.orbTimers[pid]; }
   G.attrCd = G.attrCd || {};
   replayReset(resume); sessionLogReset();
   rebuildStats();
@@ -1048,6 +1053,7 @@ function offerPool(){
   const pool = [];
   const orbCount = Object.keys(G.orbsOwned).length;
   for (const o of ORBS){
+    if ((G.fusedParents||[]).includes(o.id)) continue; // consumed by fusion: gone for the run
     if (!famOK(o)) continue;
     if (!G.orbsOwned[o.id] && !requiresMet(o)) continue;
     if (G.orbsOwned[o.id] && atLevelCap(o, G.orbsOwned[o.id])) continue; // lv5 cap
@@ -1138,6 +1144,13 @@ function applyFusion(offer){
   const carriedTraits = [...new Set([...(G.traits?.[aId]||[]), ...(G.traits?.[bId]||[])])];
   delete G.orbsOwned[aId]; delete G.orbsOwned[bId];
   delete G.orbTimers[aId]; delete G.orbTimers[bId];
+  // parents consumed everywhere (Ball x Pit rule): never re-offered,
+  // in-flight parent balls become the fused orb, offline curse retargets.
+  G.fusedParents = [...new Set([...(G.fusedParents||[]), aId, bId,
+    ...(findDef(aId)?.parents||[]), ...(findDef(bId)?.parents||[])])];
+  for (const ball of G.balls||[])
+    if (ball.def && (ball.def.id===aId || ball.def.id===bId)) ball.def = def;
+  if (G.offlineOrb===aId || G.offlineOrb===bId) G.offlineOrb = def.id;
   if (G.traits){ delete G.traits[aId]; delete G.traits[bId];
     if (carriedTraits.length) G.traits[def.id] = carriedTraits; }
   G.orbsOwned[def.id] = lvl;
@@ -3563,10 +3576,27 @@ function drawCooldowns(){
       ctx.beginPath(); ctx.arc(cx,cy,r,-Math.PI/2,-Math.PI/2+frac*Math.PI*2);
       ctx.strokeStyle=col; ctx.lineWidth=3.5; ctx.stroke();
     }
-    // orb identity: element shape + glyph inside
-    drawShape(ELEMENTS[el].shape, cx, cy, r*0.52, col, '#0a0e14');
-    ctx.fillStyle='#0a0e14'; ctx.font=`bold ${Math.round(r*0.72)}px monospace`; ctx.textAlign='center';
-    ctx.fillText(ELEMENTS[el].glyph, cx, cy+r*0.27);
+    // orb identity: element shape + glyph inside. fused orb = split disc:
+    // both parent elements/glyphs in ONE slot (parents are gone, the
+    // combined identity is what's left — never two parent discs).
+    if (def.fusion && def.elements?.length>=2){
+      const [e1,e2] = def.elements;
+      ctx.beginPath(); ctx.arc(cx,cy,r*0.62,Math.PI/2,Math.PI*1.5); ctx.closePath();
+      ctx.fillStyle=elColor(e1); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx,cy,r*0.62,-Math.PI/2,Math.PI/2); ctx.closePath();
+      ctx.fillStyle=elColor(e2); ctx.fill();
+      ctx.strokeStyle='#0a0e14'; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.moveTo(cx,cy-r*0.62); ctx.lineTo(cx,cy+r*0.62); ctx.stroke();
+      ctx.fillStyle='#0a0e14'; ctx.font=`bold ${Math.round(r*0.52)}px monospace`; ctx.textAlign='center';
+      ctx.fillText(ELEMENTS[e1].glyph, cx-r*0.32, cy+r*0.2);
+      ctx.fillText(ELEMENTS[e2].glyph, cx+r*0.32, cy+r*0.2);
+      ctx.fillStyle='#ffd24d'; ctx.font=`bold ${Math.round(r*0.5)}px monospace`;
+      ctx.fillText('⬢', cx, cy-r*0.72);
+    } else {
+      drawShape(ELEMENTS[el].shape, cx, cy, r*0.52, col, '#0a0e14');
+      ctx.fillStyle='#0a0e14'; ctx.font=`bold ${Math.round(r*0.72)}px monospace`; ctx.textAlign='center';
+      ctx.fillText(ELEMENTS[el].glyph, cx, cy+r*0.27);
+    }
     // level pips under the disc
     const lvl = G.orbsOwned[id];
     ctx.fillStyle='#d7e3f4'; ctx.font='8px monospace';
@@ -4757,7 +4787,7 @@ function renderPauseBuild(){
     const m = orbLevelMods(d, lvl, G.traits?.[d.id]);
     const traitLine = (G.traits?.[d.id]||[]).map(tid=>{ const t=TRAITS.find(x=>x.id===tid);
       return t?`${t.glyph} ${t.name}`:tid; }).join(' · ');
-    return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${lvl}
+    return `<li>${d.fusion&&d.elements?d.elements.map(e=>ELEMENTS[e].glyph).join('⬢'):ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${lvl}${d.fusion?` <span class="dim">(fusion of ${(d.parents||[]).map(p=>findDef(p)?.name||p).join(' + ')} — parents consumed)</span>`:''}
       <div class="dim">${tagLine(d)} · dmg ${d.dmg}×${m.dmgMul.toFixed(2)} · cooldown ${d.cooldown}s×${m.cdMul.toFixed(2)} · ${m.count}/fire</div>
       ${traitLine?`<div>⬆ ${traitLine}</div>`:''}
       <div>now: ${levelDeltaText(d, lvl)}</div>
