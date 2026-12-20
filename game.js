@@ -221,6 +221,7 @@ function newRun(resume){
     combo:0, comboTimer:0, comboBest:0, comboHalveAt:-9,
     powerups:[], activePower:{}, powerNext:40, hordeBuffUntil:0, showerQueue:0, showerTimer:0,
     xpOrbs:[], xpFlyers:[], pointer:{x:0.5,y:0.5,active:false}, gcSweepX:-1, gcSweepPrevX:-1,
+    traits:{}, evoPending:null,
   };
   G.seed = pendingSeed!=null ? pendingSeed>>>0 : (Math.random()*4294967296)>>>0;
   pendingSeed = null;
@@ -238,6 +239,7 @@ function newRun(resume){
   G.popsFx = G.popsFx || [];
   G.xpOrbs = G.xpOrbs || []; G.xpFlyers = G.xpFlyers || [];
   G.pointer = G.pointer || {x:0.5,y:0.5,active:false};
+  G.traits = G.traits || {};
   G.attrCd = G.attrCd || {};
   replayReset(resume); sessionLogReset();
   rebuildStats();
@@ -446,7 +448,8 @@ function applyResimInput(inp){
       ? o.ultimate?.id===inp.ultimate : o.def?.id===inp.id);
     if (!offer) return;
     if (!offer.ultimate) declineOfferedUltimates();
-    applyOffer(offer);
+    const evolved = applyOffer(offer);
+    if (evolved){ renderEvolution(); return; }
     G.levelup = false;
     if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
   } else if (inp.type==='reroll'){ doReroll(); }
@@ -457,6 +460,11 @@ function applyResimInput(inp){
   } else if (inp.type==='pause'){ G.paused = true; }
   else if (inp.type==='resume'){ G.paused = false; }
   else if (inp.type==='tuning' && inp.key in TUNING_DEFAULTS) tuning[inp.key] = inp.value;
+  else if (inp.type==='evo'){
+    if (G.evoPending) applyEvolution(inp.trait);
+    G.levelup = false;
+    if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
+  }
 }
 function resimStep(){
   const d = RV.data; if (!d || !G) return false;
@@ -797,6 +805,11 @@ function rebuildStats(){
       }
     }
   }
+  for (const [defId, tids] of Object.entries(G.traits||{}))
+    for (const tid of tids){
+      const t = TRAITS.find(x=>x.id===tid);
+      if (t?.apply) t.apply(S, G);
+    }
   S.armorCap = Math.max(0, S.armorCap);
   // cap/max shrinkage (curse c-fw, blood pact) must not silently eat hp/armor:
   // record it in the damage log so the crashdump can name it.
@@ -942,7 +955,7 @@ function deepestElement(){
 }
 function orbCooldown(def, e){
   const lvl = G.orbsOwned[def.id]||1;
-  let cd = def.cooldown * orbLevelMods(def,lvl).cdMul * (e||effStats()).cdMul;
+  let cd = def.cooldown * orbLevelMods(def,lvl,G.traits?.[def.id]).cdMul * (e||effStats()).cdMul;
   if (S.monoCd && def.tags.element===deepestElement()) cd *= 1-S.monoCd;
   return Math.max(0.08, cd);
 }
@@ -1053,7 +1066,83 @@ function applyOffer(offer){
   slog(def.kind==='orb'?'orb-level':'passive-level', { id:def.id,
     lvl:def.kind==='orb'?G.orbsOwned[def.id]:G.picks.find(p=>p.id===def.id)?.lvl });
   checkSets(); saveRun();
+  const newLvl = def.kind==='orb' ? G.orbsOwned[def.id]
+    : G.picks.find(p=>p.id===def.id)?.lvl;
+  return maybeEvolution(def, newLvl);
 }
+
+// ---------- evolution traits (oz 2026-12-19) ----------
+// at lv3 and lv5 an orb/passive evolves: pick 1 of 3 traits from the
+// data-driven pool (generic + element + family + authored). shown in
+// pause/cards, step-indexed replay input, session-logged.
+function evolutionTierFor(def, lvl){
+  if (lvl===3) return 1;
+  if (lvl===5) return 2;
+  return 0;
+}
+function maybeEvolution(def, lvl){
+  const tier = evolutionTierFor(def, lvl);
+  if (!tier) return false;
+  const taken = G.traits?.[def.id] || [];
+  if (taken.some(tid=>TRAITS.find(t=>t.id===tid)?.tier===tier || taken.length>=tier)) {
+    // already evolved at this tier (or beyond): count check covers tier0 traits
+    if (taken.length>=tier) return false;
+  }
+  const pool = traitPoolFor(def, tier).filter(t=>!taken.includes(t.id));
+  if (!pool.length) return false;
+  const options = [];
+  const avail = pool.slice();
+  while (options.length<3 && avail.length)
+    options.push(avail.splice(Math.floor(rng()*avail.length),1)[0].id);
+  G.evoPending = { id:def.id, tier, lvl, options };
+  slog('evolution-offer', { id:def.id, tier, lvl, options });
+  replayEvent('evolution', { id:def.id, tier, options });
+  return true;
+}
+function applyEvolution(traitId){
+  const ev = G.evoPending; if (!ev) return false;
+  if (!ev.options.includes(traitId)) return false;
+  G.traits = G.traits || {};
+  (G.traits[ev.id] = G.traits[ev.id] || []).push(traitId);
+  const t = TRAITS.find(x=>x.id===traitId);
+  slog('evolution-pick', { id:ev.id, tier:ev.tier, trait:traitId, name:t?.name });
+  replayEvent('evolution-pick', { id:ev.id, trait:traitId });
+  banner(`${findDef(ev.id)?.name||ev.id} evolved: ${t?.glyph||''} ${t?.name||traitId}`);
+  G.evoPending = null;
+  rebuildStats(); saveRun();
+  return true;
+}
+function renderEvolution(){
+  const ev = G.evoPending; if (!ev) return;
+  const def = findDef(ev.id);
+  G.levelup = true;
+  if (!RESIM) $('levelup-title').textContent =
+    `⬆ evolution — ${def?.name||ev.id} lv${ev.lvl} · pick a trait`;
+  slog('evolution-shown', { id:ev.id, tier:ev.tier, options:ev.options });
+  if (RESIM) return;
+  const box = $('cards'); box.innerHTML = '';
+  for (const tid of ev.options){
+    const t = TRAITS.find(x=>x.id===tid); if (!t) continue;
+    const btn = document.createElement('button');
+    btn.className = 'card r-evolution';
+    btn.innerHTML = `<div class="cname">${t.glyph} ${t.name}</div>
+      <div class="ctags">evolution tier ${ev.tier} · ${def?.name||ev.id}</div>
+      <div>${t.desc}</div>`;
+    btn.onclick = () => {
+      replayInput('evo', { id:ev.id, trait:tid });
+      applyEvolution(tid);
+      G.levelup = false; hideScreens();
+      if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
+    };
+    box.appendChild(btn);
+  }
+  $('btn-reroll').textContent = 'evolution is forever';
+  $('btn-reroll').disabled = true;
+  $('btn-skip').textContent = 'no skipping evolution';
+  $('btn-skip').disabled = true;
+  show('screen-levelup');
+}
+
 function checkSets(){
   const pts = elementPoints();
   for (const set of SET_BONUSES){
@@ -1162,7 +1251,7 @@ function spawnBoss(def){
 // ---------- combat ----------
 function fireOrb(def, fromX, fromY, ghost, opts={}){
   const lvl = G.orbsOwned[def.id]||1;
-  const mods = orbLevelMods(def, lvl);
+  const mods = orbLevelMods(def, lvl, G.traits?.[def.id]);
   G.fireCount++;
   const checksumCrit = S.checksum && G.fireCount % S.checksumEvery === 0;
   const crit = checksumCrit || rng() < S.critChance;
@@ -4435,9 +4524,12 @@ function renderPauseBuild(){
     .filter(Boolean).join(' · ');
   const orbs = Object.entries(G.orbsOwned).map(([id,lvl])=>{
     const d=findDef(id);
-    const m = orbLevelMods(d, lvl);
+    const m = orbLevelMods(d, lvl, G.traits?.[d.id]);
+    const traitLine = (G.traits?.[d.id]||[]).map(tid=>{ const t=TRAITS.find(x=>x.id===tid);
+      return t?`${t.glyph} ${t.name}`:tid; }).join(' · ');
     return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${lvl}
       <div class="dim">${tagLine(d)} · dmg ${d.dmg}×${m.dmgMul.toFixed(2)} · cooldown ${d.cooldown}s×${m.cdMul.toFixed(2)} · ${m.count}/fire</div>
+      ${traitLine?`<div>⬆ ${traitLine}</div>`:''}
       <div>now: ${levelDeltaText(d, lvl)}</div>
       <div class="dim">${atLevelCap(d,lvl)?'MAX lv'+lvl+' (cap)':'next: '+levelDeltaText(d, lvl+1)}</div></li>`;
   }).join('') || '<li class="dim">none</li>';
@@ -4454,8 +4546,10 @@ function renderPauseBuild(){
     const nowLine = d.secret ? '<div>???</div>'
       : `<div>now: ${levelDeltaText(d, pick.lvl)}</div>
          <div class="dim">${atLevelCap(d,pick.lvl)?'MAX lv'+pick.lvl+' (cap)':'next: '+levelDeltaText(d, pick.lvl+1)}</div>`;
+    const traitLine = (G.traits?.[d.id]||[]).map(tid=>{ const t=TRAITS.find(x=>x.id===tid);
+      return t?`${t.glyph} ${t.name}`:tid; }).join(' · ');
     return `<li>${ELEMENTS[d.tags.element].glyph} <b>${d.name}</b> lv${pick.lvl}
-      <div class="dim">${tagLine(d)}</div>${reqLine}${nowLine}${scaleLine}${extra}</li>`;
+      <div class="dim">${tagLine(d)}</div>${traitLine?`<div>⬆ ${traitLine}</div>`:''}${reqLine}${nowLine}${scaleLine}${extra}</li>`;
   }).join('') || '<li class="dim">none yet — level up and pick</li>';
   const fams = familiesTouched();
   const famLine = fams.size
@@ -4513,8 +4607,10 @@ function cardHtml(offer){
   } else if (ownedLvl>0){
     // duplicate: state exactly what the next level does before picking
     body += `<div class="levelup-delta">lv${ownedLvl}→${ownedLvl+1}: ${levelDeltaText(d, ownedLvl+1)}</div>`;
+    if (ownedLvl+1===3 || ownedLvl+1===5)
+      body += `<div class="ctags">⬆ evolution: pick 1 of 3 traits</div>`;
     if (d.kind==='orb'){
-      const m = orbLevelMods(d, ownedLvl+1);
+      const m = orbLevelMods(d, ownedLvl+1, G.traits?.[d.id]);
       body += `<div class="ctags">dmg ×${m.dmgMul.toFixed(2)} · cooldown ×${m.cdMul.toFixed(2)} · ${m.count} per fire</div>`;
     }
   } else {
@@ -4550,7 +4646,8 @@ function renderOffers(offers){
       replayInput('pick', offer.ultimate ? { ultimate:offer.ultimate.id }
         : { id:offer.def.id, curses:(offer.curses||[]).map(c=>c.id) });
       if (!offer.ultimate) declineOfferedUltimates();
-      applyOffer(offer);
+      const evolved = applyOffer(offer);
+      if (evolved){ renderEvolution(); return; }
       G.levelup = false; hideScreens();
       if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
     };
@@ -4968,4 +5065,4 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   openResim, importReplayData, resimSeekStep, resimStep, doReroll, doSkip,
   recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV,
   enemyCollisionStep, enemyMass, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow,
-  levelCapFor, atLevelCap, offerPool };
+  levelCapFor, atLevelCap, offerPool, maybeEvolution, applyEvolution, renderEvolution, traits:()=>G?.traits };

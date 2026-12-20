@@ -555,3 +555,7 @@ oz, from pachinko rpg observation: individual enemies can't overlap, so they for
 ## round 25 — lv5 cap grammar (2026-12-19, oz build-all)
 
 audit: orbs and most passives were uncapped (only cursed maxLevel 5 + duck 4 enforced); `levels[]` arrays already 5 deep with `beyond:` text. now `levelCapFor()`: default cap 5 for orbs + passives, cursed stays 5, secret duck 4, owning an anomalous breaks the cap (beyond levels reachable again). offer pool excludes capped duplicates; pause shows `MAX lv5 (cap)` instead of a next delta. old saves above cap keep their levels, just stop being offered. future: cap raise lv6–8 as meta unlock with the full ~20-minute version.
+
+## round 26 — evolution traits (2026-12-19, oz build-all)
+
+at lv3 and lv5 an orb/passive evolves: pick 1 of 3 traits, no skip/reroll. data-driven `TRAITS` pools — generic orb (heavy/rapid/wide/potent/swift, tier2 twin/colossal/relentless), generic stat (might/haste/fortune/warding, tier2 deadeye/overdrive), element-authored (kindled, deep freeze, stormheart, hexdeep, dawnkeeper, deep anchor, null touch, seismic heart, venomous), per-id authored (meteor pebble, compactor gc, event horizon attractor, echo chamber). orb traits fold into `orbLevelMods`; stat traits apply in `rebuildStats`. pause + duplicate cards show traits/evolution incoming. step-indexed `evo` replay input; session-logged offers/picks.

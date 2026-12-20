@@ -1000,7 +1000,54 @@ const ORB_TWISTS = {
   lodestone: ['magnet field +40%','bigger lodestone, +1 hit','throws 2 lodestones per fire','field also slows what it drags'],
   sprout:    ['split sprouts root harder','+1 hit, bigger sprout','throws 2 sprouts per fire','splits into 3'],
 };
-function orbLevelMods(def, lvl){
+// evolution traits (oz 2026-12-19): at lv3 and lv5 an orb/passive
+// evolves — pick 1 of 3 traits. data-driven pools: generic + element +
+// family + authored-per-id. orb traits modify orbLevelMods; stat traits
+// apply like passive levels in rebuildStats. tier 2 = lv5 pool (stronger).
+const TRAITS = [
+  // generic orb
+  { id:'t-heavy', name:'heavy', glyph:'⬢', for:'orb', tier:0, desc:'+35% damage', orb:{dmgMul:1.35} },
+  { id:'t-rapid', name:'rapid', glyph:'»', for:'orb', tier:0, desc:'cooldown -18%', orb:{cdMul:0.82} },
+  { id:'t-wide', name:'wide', glyph:'◎', for:'orb', tier:0, desc:'+30% size, +1 hit', orb:{radiusMul:1.3,hits:1} },
+  { id:'t-potent', name:'potent', glyph:'✦', for:'orb', tier:0, desc:'status/effect 50% stronger', orb:{effectMul:1.5} },
+  { id:'t-swift', name:'swift', glyph:'➤', for:'orb', tier:0, desc:'+30% speed, +15% damage', orb:{speedMul:1.3,dmgMul:1.15} },
+  { id:'t-twin', name:'twin cast', glyph:'⑂', for:'orb', tier:2, desc:'+1 projectile per fire', orb:{count:1} },
+  { id:'t-colossal', name:'colossal', glyph:'⬣', for:'orb', tier:2, desc:'+70% damage, +40% size, cooldown +10%', orb:{dmgMul:1.7,radiusMul:1.4,cdMul:1.1} },
+  { id:'t-relentless', name:'relentless', glyph:'↻', for:'orb', tier:2, desc:'cooldown -30%, +2 hits', orb:{cdMul:0.7,hits:2} },
+  // generic any (stat)
+  { id:'t-might', name:'might', glyph:'🜂', for:'any', tier:0, desc:'+12% all damage', apply:s=>{s.dmgMul*=1.12;} },
+  { id:'t-haste', name:'haste', glyph:'⚡', for:'any', tier:0, desc:'all cooldowns -8%', apply:s=>{s.cdMul*=0.92;} },
+  { id:'t-fortune', name:'fortune', glyph:'⚄', for:'any', tier:0, desc:'+3 luck, +15% xp', apply:s=>{s.luck+=3;s.xpMul*=1.15;} },
+  { id:'t-ward', name:'warding', glyph:'⬡', for:'any', tier:0, desc:'+30 armor cap, armor regrows 0.5/s', apply:s=>{s.armorCap+=30;s.armorRegen+=0.5;} },
+  { id:'t-crit', name:'deadeye', glyph:'★', for:'any', tier:2, desc:'+10% crit chance, +15% damage', apply:s=>{s.critChance+=0.10;s.dmgMul*=1.15;} },
+  { id:'t-overdrive', name:'overdrive', glyph:'▲', for:'any', tier:2, desc:'+25% damage, cooldowns -12%', apply:s=>{s.dmgMul*=1.25;s.cdMul*=0.88;} },
+  // element authored
+  { id:'t-kindled', name:'kindled', glyph:'🜂', for:'any', element:'fire', tier:0, desc:'burn spreads to neighbors', apply:s=>{s.burnSpread=true;s.burnMul*=1.25;} },
+  { id:'t-deepfreeze', name:'deep freeze', glyph:'❄', for:'any', element:'frost', tier:0, desc:'chill can freeze solid, chilled take +15%', apply:s=>{s.freezeChance+=0.12;s.chillVuln+=0.15;} },
+  { id:'t-stormheart', name:'stormheart', glyph:'⚡', for:'any', element:'lightning', tier:0, desc:'chains jump +1, chain damage +40%', apply:s=>{s.chainBonus+=1;s.chainDmgMul*=1.4;} },
+  { id:'t-hexdeep', name:'hexdeep', glyph:'☾', for:'any', element:'dark', tier:0, desc:'curse cap +6, curse amp +6%', apply:s=>{s.curseCapBonus+=6;s.curseAmp+=0.06;} },
+  { id:'t-dawnkeeper', name:'dawnkeeper', glyph:'☀', for:'any', element:'holy', tier:0, desc:'firewall regrows 0.8/s, +20 armor cap', apply:s=>{s.fwRegen+=0.8;s.armorCap+=20;} },
+  { id:'t-rooted-deep', name:'deep anchor', glyph:'木', for:'any', element:'wood', tier:0, desc:'root-slow +40%, rooted vulnerability +10%', apply:s=>{s.rootMul*=1.4;s.rootedVuln+=0.10;} },
+  { id:'t-nulltouch', name:'null touch', glyph:'∅', for:'orb', element:'void', tier:2, desc:'+50% damage, pierces everything (+9 hits)', orb:{dmgMul:1.5,hits:9} },
+  { id:'t-seismic-heart', name:'seismic heart', glyph:'🜃', for:'any', element:'earth', tier:0, desc:'knockback +40%', apply:s=>{s.knockbackMul*=1.4;} },
+  { id:'t-venomous', name:'venomous', glyph:'☣', for:'any', element:'poison', tier:0, desc:'vampire +3%, execute +30%', apply:s=>{s.vampirePct+=0.03;s.execute+=0.3;} },
+  // authored per-id
+  { id:'t-meteor', name:'meteor', glyph:'☄', for:'orb', defId:'pebble', tier:2, desc:'pebbles are meteors: +120% damage, +60% size', orb:{dmgMul:2.2,radiusMul:1.6} },
+  { id:'t-compactor', name:'compactor', glyph:'♻', for:'passive', defId:'gc', tier:0, desc:'sweep 25% faster, swept xp +30%', apply:s=>{s.gcSweepPeriod*=0.75;s.gcValueMul*=1.3;} },
+  { id:'t-event-horizon', name:'event horizon', glyph:'◉', for:'passive', defId:'attractor', tier:2, desc:'magnet radius +120px', apply:s=>{s.magnetRadius+=120;} },
+  { id:'t-echo-chamber', name:'echo chamber', glyph:'⑂', for:'passive', defId:'echo', tier:2, desc:'echo fires +1 ghost', apply:s=>{s.echoCount+=1;} },
+];
+function traitPoolFor(def, tier){
+  return TRAITS.filter(t=>{
+    if (t.tier && t.tier!==tier) return false;
+    if (t.defId) return t.defId===def.id;
+    if (t.for!=='any' && t.for!==def.kind) return false;
+    if (t.element && t.element!==def.tags.element) return false;
+    if (t.family && t.family!==def.family) return false;
+    return true;
+  });
+}
+function orbLevelMods(def, lvl, traitIds){
   const l = Math.max(1, lvl);
   const m = {
     dmgMul: 1 + 0.30*(l-1),
@@ -1014,6 +1061,17 @@ function orbLevelMods(def, lvl){
   if (def.id==='boomerang') m.count = l>=5?3 : l>=3?2 : 1;
   else if (def.tags.behavior==='pierce') m.count = l>=4?2 : 1;
   else m.count = l>=4?2 : 1;
+  for (const tid of (traitIds||[])){
+    const t = TRAITS.find(x=>x.id===tid);
+    if (!t?.orb) continue;
+    if (t.orb.dmgMul) m.dmgMul*=t.orb.dmgMul;
+    if (t.orb.cdMul) m.cdMul*=t.orb.cdMul;
+    if (t.orb.radiusMul) m.radiusMul*=t.orb.radiusMul;
+    if (t.orb.speedMul) m.speedMul*=t.orb.speedMul;
+    if (t.orb.effectMul) m.effectMul*=t.orb.effectMul;
+    if (t.orb.hits) m.hitsBonus+=t.orb.hits;
+    if (t.orb.count) m.count+=t.orb.count;
+  }
   return m;
 }
 // delta text for taking `lvl` of a def (card + pause build view).

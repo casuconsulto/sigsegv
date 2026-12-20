@@ -80,6 +80,7 @@ button.big { font-size: 19px; font-weight: 700; padding: 16px 30px; border-color
 .card.r-anomalous { border: 3px solid var(--danger); background: repeating-linear-gradient(45deg, #1a0f14 0 14px, #221019 14px 28px); }
 .card.r-cursed { border: 3px dotted var(--danger); background: #140f18; }
 .card.r-ultimate { border: 3px solid var(--accent); background: #1c1608; }
+.card.r-evolution { border: 3px double var(--accent); background: #0e1a12; }
 
 #crashdump { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   padding: 16px; font-size: 13px; line-height: 1.6; width: 100%; max-width: 440px; white-space: pre-wrap; }
