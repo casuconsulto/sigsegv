@@ -1000,6 +1000,26 @@ const ORB_TWISTS = {
   lodestone: ['magnet field +40%','bigger lodestone, +1 hit','throws 2 lodestones per fire','field also slows what it drags'],
   sprout:    ['split sprouts root harder','+1 hit, bigger sprout','throws 2 sprouts per fire','splits into 3'],
 };
+// authored fusions (oz 2026-12-19): named recipes, codex hints ???.
+// generic fusion: any two lv3+ orbs stack effects, hybrid element.
+const FUSIONS = [
+  { id:'thermalshock', name:'thermal shock', parents:['searingorb','glacier'], element:'fire',
+    desc:'burning aura meets chill aura: enemies shatter between temperatures', bonus:{dmgMul:1.25} },
+  { id:'twilightorb', name:'twilight orb', parents:['halo','umbra'], element:'holy',
+    desc:'cleanse and curse in one body: dawn and dusk share a shell', bonus:{dmgMul:1.2} },
+  { id:'railgun', name:'railgun', parents:['tesla','lodestone'], element:'metal',
+    desc:'magnet drag lines enemies up, chain lightning walks the line', bonus:{dmgMul:1.3, chain:2} },
+  { id:'magmastone', name:'magma stone', parents:['ember','boulder'], element:'fire',
+    desc:'a burning boulder: knockback, burn, and it explodes', bonus:{explode:26} },
+  { id:'venomfang', name:'venom fang', parents:['venom','siphon'], element:'poison',
+    desc:'venom that drinks: poison ticks feed the firewall', bonus:{vampirePct:0.04} },
+  { id:'stormseed', name:'storm seed', parents:['gust','sprout'], element:'air',
+    desc:'splits on hit, every child shoves', bonus:{knockback:60} },
+  { id:'nullbloom', name:'null bloom', parents:['nullshard','seed'], element:'void',
+    desc:'pierces the horde and roots what it passes', bonus:{dmgMul:1.2} },
+  { id:'dawnward', name:'dawn ward', parents:['aegis','halo'], element:'shield',
+    desc:'armor per hit, cleanse burst: the wall that prays', bonus:{armorPerHit:1.2} },
+];
 // evolution traits (oz 2026-12-19): at lv3 and lv5 an orb/passive
 // evolves — pick 1 of 3 traits. data-driven pools: generic + element +
 // family + authored-per-id. orb traits modify orbLevelMods; stat traits

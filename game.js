@@ -18,7 +18,8 @@ const settings = Object.assign({
   shake:true, dmgnum:true, particles:1, textsize:1,
 }, store.get('settings', {}));
 const codex = Object.assign({ endings:{}, sets:{}, cursed:{}, secret:0, best:null, runs:0, themes:{},
-  universeCollapse:0, bestByEnding:{} }, store.get('codex', {}));
+  universeCollapse:0, bestByEnding:{}, fusions:{} }, store.get('codex', {}));
+codex.fusions = codex.fusions || {};
 // generative glitch audio (oz round 11): webaudio only, no files, starts after
 // user gesture, mute + volume in settings, reduced-motion quiets it.
 let AC = null, masterGain = null, lastSfx = {};
@@ -221,7 +222,7 @@ function newRun(resume){
     combo:0, comboTimer:0, comboBest:0, comboHalveAt:-9,
     powerups:[], activePower:{}, powerNext:40, hordeBuffUntil:0, showerQueue:0, showerTimer:0,
     xpOrbs:[], xpFlyers:[], pointer:{x:0.5,y:0.5,active:false}, gcSweepX:-1, gcSweepPrevX:-1,
-    traits:{}, evoPending:null,
+    traits:{}, evoPending:null, customOrbs:{},
   };
   G.seed = pendingSeed!=null ? pendingSeed>>>0 : (Math.random()*4294967296)>>>0;
   pendingSeed = null;
@@ -240,6 +241,7 @@ function newRun(resume){
   G.xpOrbs = G.xpOrbs || []; G.xpFlyers = G.xpFlyers || [];
   G.pointer = G.pointer || {x:0.5,y:0.5,active:false};
   G.traits = G.traits || {};
+  G.customOrbs = G.customOrbs || {}; CUSTOM_ORBS = G.customOrbs;
   G.attrCd = G.attrCd || {};
   replayReset(resume); sessionLogReset();
   rebuildStats();
@@ -248,8 +250,14 @@ function newRun(resume){
 }
 function findDef(id){
   return ORBS.find(o=>o.id===id) || PASSIVES.find(p=>p.id===id) ||
-         ANOMALOUS.find(p=>p.id===id) || CURSED.find(p=>p.id===id) || SECRET.find(p=>p.id===id);
+         ANOMALOUS.find(p=>p.id===id) || CURSED.find(p=>p.id===id) || SECRET.find(p=>p.id===id) ||
+         (G?.customOrbs && G.customOrbs[id]) || CUSTOM_ORBS[id];
 }
+let CUSTOM_ORBS = {}; // fused defs, synced with G.customOrbs (snapshot restore)
+function hasEffect(def, eff){
+  return def?.tags?.effect===eff || (def?.effects||[]).includes(eff);
+}
+function isParent(def, id){ return def?.id===id || (def?.parents||[]).includes(id); }
 
 // ---------- rolling 30s action replay (oz round 14, debugging) ----------
 // Honest shape: snapshot GHOST replay, not deterministic re-simulation.
@@ -365,6 +373,7 @@ function snapshotState(){
   const { currentOffers, ending, boss, ...rest } = G;
   const body = JSON.parse(JSON.stringify(rest, (k,v)=>{
     if (v===Infinity) return '__inf';
+    if (v && typeof v==='object' && v.__custom) return v; // fused defs ride plain
     if (v && typeof v==='object' && v.id && (v.tags || v.shape) && (v.kind || v.weight!=null || v.radius!=null))
       return { __def:v.id };
     if (v instanceof Map) return { __map:[...v.entries()] };
@@ -373,6 +382,7 @@ function snapshotState(){
   return { step:G.step||0, t:r3(G.t), body,
     offers:(currentOffers||[]).map(o=> o.ultimate
       ? { ultimate:o.ultimate.id }
+      : o.fusion ? { fusion:o.fusion.parents, recipe:o.fusion.recipeId||null }
       : { id:o.def.id, curses:(o.curses||[]).map(c=>c.id) }),
     ending: ending ? { ult:ending.ult.id, t:ending.t, seed:ending.seed } : null };
 }
@@ -385,8 +395,11 @@ function restoreSnapshot(snap){
     return v;
   });
   G = body;
+  G.customOrbs = G.customOrbs || {}; CUSTOM_ORBS = G.customOrbs;
+  for (const b of (G.balls||[])) if (b.def && !b.def.tags) b.def = findDef(b.def.__def||b.def.id) || b.def;
   G.currentOffers = (snap.offers||[]).map(o=> o.ultimate
     ? { ultimate:ULTIMATES.find(u=>u.id===o.ultimate) }
+    : o.fusion ? fusionOffer(o.fusion[0], o.fusion[1], o.recipe)
     : { def:findDef(o.id),
         curses:(o.curses||[]).map(cid=>(findDef(o.id)?.cursePool||[]).find(c=>c.id===cid)).filter(Boolean) });
   G.ending = snap.ending ? { ult:ULTIMATES.find(u=>u.id===snap.ending.ult),
@@ -444,8 +457,11 @@ function resimDataUsable(d){
 function applyResimInput(inp){
   if (inp.type==='pick'){
     if (!G.levelup) return;
-    const offer = (G.currentOffers||[]).find(o=> inp.ultimate
-      ? o.ultimate?.id===inp.ultimate : o.def?.id===inp.id);
+    let offer = (G.currentOffers||[]).find(o=> inp.ultimate
+      ? o.ultimate?.id===inp.ultimate
+      : inp.fusion ? (o.fusion && o.fusion.parents.join()===inp.fusion.join())
+      : o.def?.id===inp.id);
+    if (!offer && inp.fusion) offer = fusionOffer(inp.fusion[0], inp.fusion[1], inp.recipe);
     if (!offer) return;
     if (!offer.ultimate) declineOfferedUltimates();
     const evolved = applyOffer(offer);
@@ -873,6 +889,11 @@ function elementPoints(){
   const pts = {};
   for (const [id,lvl] of Object.entries(G.orbsOwned)){
     const def = findDef(id); if (!def) continue;
+    if (def.elements?.length===2 && def.elements[0]!==def.elements[1]){
+      const half = (2 + (lvl-1)) / 2;
+      for (const el of def.elements) pts[el] = (pts[el]||0) + half;
+      continue;
+    }
     pts[def.tags.element] = (pts[def.tags.element]||0) + 2 + (lvl-1);
   }
   for (const pick of G.picks){
@@ -1000,6 +1021,92 @@ function offerPool(){
   }
   return pool;
 }
+
+// ---------- fusions (oz 2026-12-19) ----------
+// authored recipes = named special orbs, codex hints ???. generic: any
+// two lv3+ orbs fuse, effects stack, hybrid element (points split).
+// consumes both parents, frees a slot, rarity = higher parent +1.
+const RARITY_ORDER = ['common','uncommon','rare','epic','legendary','mythic'];
+function makeFusedDef(aId, bId, recipeId){
+  const a = findDef(aId), b = findDef(bId);
+  if (!a || !b) return null;
+  const recipe = recipeId ? FUSIONS.find(f=>f.id===recipeId)
+    : FUSIONS.find(f=>f.parents.includes(aId) && f.parents.includes(bId));
+  const dom = (RARITY_PIPS[a.rarity]||0) >= (RARITY_PIPS[b.rarity]||0) ? a : b;
+  const rarIdx = Math.min(RARITY_ORDER.length-1,
+    Math.max(RARITY_ORDER.indexOf(a.rarity), RARITY_ORDER.indexOf(b.rarity)) + 1);
+  const behaviorPrio = ['pierce','boomerang','ghost','splitter','magnet','aoe','bounce'];
+  const behavior = behaviorPrio.find(x=>a.tags.behavior===x || b.tags.behavior===x) || 'bounce';
+  const effects = [...new Set([a.tags.effect, b.tags.effect,
+    ...(a.effects||[]), ...(b.effects||[])].filter(Boolean))];
+  const def = {
+    __custom:true, fusion:true, authored:!!recipe, recipeId:recipe?.id||null,
+    id: recipe ? recipe.id : 'fuse:'+[aId,bId].sort().join('+'),
+    name: recipe ? recipe.name : `${a.name}×${b.name}`,
+    kind:'orb', rarity:RARITY_ORDER[rarIdx], family:dom.family,
+    parents:[aId,bId], elements:[a.tags.element, b.tags.element],
+    tags:{ element:recipe?.element || dom.tags.element, behavior,
+      effect:effects[0]||null, trigger:'on-hit' },
+    effects,
+    dmg:Math.round((a.dmg+b.dmg)*0.9*10)/10,
+    cooldown:Math.round((a.cooldown+b.cooldown)/2*0.92*100)/100,
+    speed:Math.round((a.speed+b.speed)/2), radius:Math.max(a.radius,b.radius),
+    hits:Math.max(a.hits,b.hits)+1,
+    desc: recipe ? recipe.desc
+      : `${a.name} + ${b.name}: effects stack, hybrid ${a.tags.element}/${b.tags.element}`,
+    provides:[...new Set([...(a.provides||[]), ...(b.provides||[])])],
+  };
+  for (const f of ['burnDps','burnTime','venomDps','venomTime','slowPct','slowTime',
+                   'chain','magnet','split','explode'])
+    if (a[f]!=null || b[f]!=null) def[f] = Math.max(a[f]||0, b[f]||0);
+  for (const f of ['knockback','shred','armorPerHit','vampirePct'])
+    if (a[f]!=null || b[f]!=null) def[f] = Math.round(((a[f]||0)+(b[f]||0))*0.85*100)/100;
+  const aoe = [a.aoe,b.aoe].find(x=>x?.mode==='aura') || a.aoe || b.aoe;
+  if (aoe) def.aoe = { ...aoe };
+  if (recipe?.bonus){
+    if (recipe.bonus.dmgMul) def.dmg = Math.round(def.dmg*recipe.bonus.dmgMul*10)/10;
+    for (const f of ['explode','chain','knockback','armorPerHit','vampirePct'])
+      if (recipe.bonus[f]!=null) def[f] = (def[f]||0) + recipe.bonus[f];
+  }
+  G.customOrbs = G.customOrbs || {};
+  G.customOrbs[def.id] = def; CUSTOM_ORBS = G.customOrbs;
+  return def;
+}
+function eligibleFusions(){
+  const ids = Object.keys(G.orbsOwned).filter(id=>(G.orbsOwned[id]||0)>=3);
+  const out = [];
+  for (let i=0;i<ids.length;i++) for (let j=i+1;j<ids.length;j++){
+    const recipe = FUSIONS.find(f=>f.parents.includes(ids[i]) && f.parents.includes(ids[j]));
+    out.push({ a:ids[i], b:ids[j], recipeId:recipe?.id||null, authored:!!recipe });
+  }
+  return out;
+}
+function fusionOffer(aId, bId, recipeId){
+  const def = makeFusedDef(aId, bId, recipeId);
+  return def ? { def, fusion:{ parents:[aId,bId], recipeId:def.recipeId } } : null;
+}
+function applyFusion(offer){
+  const [aId,bId] = offer.fusion.parents;
+  const def = offer.def;
+  const lvl = Math.min(5, Math.max(G.orbsOwned[aId]||1, G.orbsOwned[bId]||1));
+  const carriedTraits = [...new Set([...(G.traits?.[aId]||[]), ...(G.traits?.[bId]||[])])];
+  delete G.orbsOwned[aId]; delete G.orbsOwned[bId];
+  delete G.orbTimers[aId]; delete G.orbTimers[bId];
+  if (G.traits){ delete G.traits[aId]; delete G.traits[bId];
+    if (carriedTraits.length) G.traits[def.id] = carriedTraits; }
+  G.orbsOwned[def.id] = lvl;
+  G.orbTimers[def.id] = 0;
+  banner(`⬢ fusion: ${def.name} lv${lvl} (${findDef(aId)?.name||aId} + ${findDef(bId)?.name||bId})`);
+  slog('fusion', { id:def.id, parents:[aId,bId], authored:def.authored, lvl, rarity:def.rarity });
+  replayEvent('fusion', { id:def.id, parents:[aId,bId] });
+  if (!RESIM && def.recipeId){
+    codex.fusions[def.recipeId] = (codex.fusions[def.recipeId]||0)+1;
+    store.set('codex', codex);
+  }
+  rebuildStats(); checkSets(); saveRun();
+  return false;
+}
+
 function rollOffers(n){
   const e = effStats();
   const w = rarityWeights(G.t, e.luck, G.pity);
@@ -1041,6 +1148,14 @@ function rollOffers(n){
     }
     offers.push(offer);
   }
+  const fusions = eligibleFusions();
+  if (fusions.length && rng() < 0.6){
+    const authored = fusions.filter(f=>f.authored);
+    const pickF = authored.length ? authored[Math.floor(rng()*authored.length)]
+      : fusions[Math.floor(rng()*fusions.length)];
+    const fo = fusionOffer(pickF.a, pickF.b, pickF.recipeId);
+    if (fo) offers.push(fo);
+  }
   if (offers.some(o=>o.def && RARITY_PIPS[o.def.rarity]>=4)) G.pity = 0;
   else { G.pity += S.pityRate||1; if (S.pityFeedsZeroDay) G.zeroDay.meter += 0.5; }
   G.guaranteedRare = false;
@@ -1049,6 +1164,7 @@ function rollOffers(n){
 function applyOffer(offer){
   if (offer.ultimate){ replayEvent('ultimate-pick', { id:offer.ultimate.id });
     slog('ultimate-pick', { id:offer.ultimate.id }); startEnding(offer.ultimate); return; }
+  if (offer.fusion) return applyFusion(offer);
   replayEvent('pick', { id:offer.def.id, curses:(offer.curses||[]).map(c=>c.id) });
   slog('pick', { id:offer.def.id, kind:offer.def.kind, rarity:offer.def.rarity,
     curses:(offer.curses||[]).map(c=>c.id) });
@@ -1164,7 +1280,7 @@ function checkSets(){
 }
 function pairSynergyActive(){
   const effects = new Set();
-  for (const id of Object.keys(G.orbsOwned)){ const d=findDef(id); if(d?.tags.effect) effects.add(d.tags.effect); }
+  for (const id of Object.keys(G.orbsOwned)){ const d=findDef(id); if(d?.tags.effect) effects.add(d.tags.effect); (d?.effects||[]).forEach(x=>effects.add(x)); }
   for (const p of G.picks){ const d=findDef(p.id); if(d?.tags.effect) effects.add(d.tags.effect); }
   return PAIR_SYNERGIES.filter(s=>s.needs.every(n=>effects.has(n)));
 }
@@ -2750,7 +2866,7 @@ function update(dt){
           if (b.lvl>=5){ en.slow=Math.max(en.slow,0.4); en.slowPct=Math.max(en.slowPct,0.3); } }
       }
     }
-    if (b.def.aoe?.mode==='aura' && b.def.aoe.radius>0 && b.def.id!=='searingorb'){ // orb-carried aura (glacier chill ring)
+    if (b.def.aoe?.mode==='aura' && b.def.aoe.radius>0 && !isParent(b.def,'searingorb')){ // orb-carried aura (glacier chill ring)
       b.auraT = (b.auraT||0) - dt;
       if (b.auraT<=0){ b.auraT = 0.3;
         const ar = b.def.aoe.radius * (b.lvl>=2?1.3:1);
@@ -2793,19 +2909,19 @@ function update(dt){
         const momentum = def.family==='kinetic'
           ? 0.7 + Math.hypot(b.vx,b.vy)/Math.max(1,def.speed) * 0.6 : 1;
         damageEnemy(en, b.dmg*e.dmgMul*tuning.orbDamage*momentum, hitEl,
-          { crit:b.crit, vampirePct:(def.vampirePct||0)*b.mods.effectMul, deleteArmor:def.id==='nullshard'&&b.lvl>=5 });
+          { crit:b.crit, vampirePct:(def.vampirePct||0)*b.mods.effectMul, deleteArmor:isParent(def,'nullshard')&&b.lvl>=5 });
         if (S.searing && !en.dead && def.tags.effect!=='burn') igniteEnemy(en, 0.8);
         let statusMul = b.mods.effectMul * (S.monoStatusMul && def.tags.element===deepestElement() ? S.monoStatusMul : 1);
         if (S.attuneStatus){ const pts2 = Object.values(elementPoints()).sort((a,b)=>b-a);
           statusMul *= 1 + S.attuneStatus * ((pts2[0]||0) + (S.attuneSecond?(pts2[1]||0):0)); }
-        if (def.tags.effect==='burn'){
+        if (hasEffect(def,'burn')){
           en.burn=def.burnTime*(1+0.15*(b.lvl-1));
           en.burnDps=Math.max(en.burnDps, def.burnDps*statusMul*e.burnMul);
           if (S.burnInstantSpread || (def.id==='ember' && b.lvl>=5))
             for (const o of G.enemies) if(o!==en&&!o.dead&&Math.hypot(o.x-en.x,o.y-en.y)<64){
               o.burn=Math.max(o.burn,en.burn*0.7); o.burnDps=Math.max(o.burnDps,en.burnDps*0.7); }
         }
-        if (def.tags.effect==='venom'){
+        if (hasEffect(def,'venom')){
           en.venom=def.venomTime*(1+0.15*(b.lvl-1));
           en.venomDps=Math.max(en.venomDps, def.venomDps*statusMul);
           if (def.id==='venom' && b.lvl>=5){
@@ -2813,7 +2929,7 @@ function update(dt){
             if (near){ near.venom=Math.max(near.venom,en.venom*0.7); near.venomDps=Math.max(near.venomDps,en.venomDps*0.7); }
           }
         }
-        if (def.tags.effect==='root-slow'){
+        if (hasEffect(def,'root-slow')){
           en.slow=def.slowTime*S.rootMul*statusMul;
           en.slowPct=Math.max(en.slowPct, clamp(def.slowPct*S.rootMul*Math.sqrt(statusMul),0,0.85));
           if (S.rootSpread || (def.id==='seed' && b.lvl>=5))
@@ -2821,12 +2937,12 @@ function update(dt){
               o.slow=Math.max(o.slow,en.slow*0.6); o.slowPct=Math.max(o.slowPct,en.slowPct*0.7); }
           if (def.id==='thornseed' && b.lvl>=5) en.slow=Math.max(en.slow,1.2); // rooted-vuln window
         }
-        if (def.tags.effect==='armor'){
+        if (hasEffect(def,'armor')){
           gainArmor(def.armorPerHit*b.mods.effectMul);
           if (def.id==='aegis' && b.lvl>=5) gainFw(0.6);
         }
         if (def.id==='siphon' && b.lvl>=5) gainFw(0.4);
-        if (def.id==='halo'){ // aoe burst, holy: cleanse + bonus vs dark/void
+        if (isParent(def,'halo')){ // aoe burst, holy: cleanse + bonus vs dark/void
           const pr = (def.aoe?.radius||78) * (b.lvl>=2?1.3:1);
           const deep = b.lvl>=5 || G.setsActive.dawn>=2;
           for (const o of G.enemies){
@@ -2838,12 +2954,12 @@ function update(dt){
           }
           burst(en.x, en.y, 'holy', 12); burstFx(en.x, en.y, 'holy', pr, {kind:'spokes'}); // halo ✚ spokes to true radius
         }
-        if (def.id==='umbra' && !en.dead)
+        if (isParent(def,'umbra') && !en.dead)
           applyCurse(en, b.lvl>=3?2:1, b.lvl);
         if (S.tithe && !en.dead && rng() < S.titheCurseChance)
           applyCurse(en, 1, 1);
         // --- content wave hit effects (data-driven fields) ---
-        if (!en.dead && (def.tags.effect==='chill' || (def.id==='gust' && b.lvl>=5))){
+        if (!en.dead && (hasEffect(def,'chill') || (def.id==='gust' && b.lvl>=5))){
           const rime = G.setsActive.rime ? 1.4 : 1;
           en.chill = Math.max(en.chill||0, (def.slowTime||1.5)*S.chillTimeMul*statusMul);
           en.slow = Math.max(en.slow, (def.slowTime||1.5)*S.chillTimeMul);
@@ -3231,13 +3347,13 @@ function repulsionFieldTick(dt){
 function auraCarriers(){
   if (!G) return [];
   // searing area: every orb. searing orb alone: only its own balls.
-  return S.searing ? G.balls : G.balls.filter(b=>b.def.id==='searingorb');
+  return S.searing ? G.balls : G.balls.filter(b=>isParent(b.def,'searingorb'));
 }
 function auraParams(){
   if (S.searing) return { radius:S.auraRadius, dps:S.auraDps, ignite:S.auraIgnite,
     burnBonus:S.auraBurnBonus, pulseInterval:S.auraPulseInterval,
     pulseMul:S.auraPulseMul, pulseDmg:S.auraPulseDmg, pulseIgnite:S.auraPulseIgnite };
-  const lvl = G.orbsOwned.searingorb||1;
+  const lvl = G.orbsOwned.searingorb || G.orbsOwned[Object.keys(G.orbsOwned).find(id=>findDef(id)?.parents?.includes('searingorb'))] || 1;
   return { radius:40*(lvl>=2?1.25:1)+(lvl>=5?8:0), dps:7*(1+0.35*(lvl-1)),
     ignite:0.35, burnBonus:lvl>=3?0.35:0,
     pulseInterval:lvl>=4?3:0, pulseMul:1.9, pulseDmg:12, pulseIgnite:lvl>=5 };
@@ -4169,6 +4285,12 @@ function render(){
       ctx.beginPath(); b.trail.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.stroke(); ctx.globalAlpha=1; }
     ctx.globalAlpha = b.ghost?0.55:1;
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
+    if (b.def.elements?.length===2 && b.def.elements[0]!==b.def.elements[1]){
+      const oa = performance.now()/300 + (b.seed||0);
+      const el2 = b.def.elements.find(e=>e!==el) || b.def.elements[1];
+      ctx.fillStyle = elColor(el2); ctx.font = 'bold 10px monospace'; ctx.textAlign='center';
+      ctx.fillText(ELEMENTS[el2].glyph, b.x+Math.cos(oa)*(b.r+5), b.y+Math.sin(oa)*(b.r+5)+3);
+    }
     if (b.def.aoe?.mode==='aura' && b.def.aoe.radius>0 && b.def.id!=='searingorb'){
       const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
       const ac=elColor(b.def.aoe.element);
@@ -4587,6 +4709,15 @@ function renderPauseBuild(){
       : '<div class="dim">none. clean build.</div>'}</div>`;
 }
 function cardHtml(offer){
+  if (offer.fusion){
+    const d = offer.def;
+    const [pa,pb] = offer.fusion.parents.map(id=>findDef(id));
+    return `<div class="cname">⬢ ${d.name}</div>
+      <div class="ctags">fusion${d.authored?' · authored recipe':''} · ${d.rarity} ${'◆'.repeat(RARITY_PIPS[d.rarity]||1)} · ${d.elements.map(e=>ELEMENTS[e].glyph+' '+e).join(' / ')}</div>
+      <div>${pa?.name} lv${G.orbsOwned[pa?.id]||'?'} + ${pb?.name} lv${G.orbsOwned[pb?.id]||'?'} → one orb, slot freed</div>
+      <div>${d.desc}</div>
+      <div class="dim">dmg ${d.dmg} · cooldown ${d.cooldown}s · effects: ${d.effects.join(', ')||'none'} · traits carry over</div>`;
+  }
   if (offer.ultimate){
     const u = offer.ultimate;
     return `<div class="cname">${u.glyph} ${u.name}</div>
@@ -4644,6 +4775,7 @@ function renderOffers(offers){
     btn.innerHTML = cardHtml(offer);
     btn.onclick = () => {
       replayInput('pick', offer.ultimate ? { ultimate:offer.ultimate.id }
+        : offer.fusion ? { fusion:offer.fusion.parents, recipe:offer.fusion.recipeId }
         : { id:offer.def.id, curses:(offer.curses||[]).map(c=>c.id) });
       if (!offer.ultimate) declineOfferedUltimates();
       const evolved = applyOffer(offer);
@@ -4788,9 +4920,10 @@ function renderCodex(){
   }).join('');
   const cursed = Object.entries(codex.cursed).map(([id,v])=>
     `<li><b>${findDef(id).name}</b> lv${v.lvl} — ${v.note}</li>`).join('') || '<li class="locked">no cursed observations yet</li>';
-  const totalThings = ULTIMATES.length + SET_BONUSES.length + (THEMES.length-1) + 1 + 1;
+  const totalThings = ULTIMATES.length + SET_BONUSES.length + FUSIONS.length + (THEMES.length-1) + 1 + 1;
   const gotThings = ULTIMATES.filter(u=>codex.endings[u.id]).length
     + SET_BONUSES.filter(s=>codex.sets[s.id]).length
+    + FUSIONS.filter(f=>codex.fusions[f.id]).length
     + THEMES.filter(t=>t.unlock && themeUnlocked(t.id)).length
     + (codex.secret?1:0) + (codex.universeCollapse?1:0);
   const pct = Math.round(gotThings/totalThings*100);
@@ -4802,6 +4935,12 @@ function renderCodex(){
     <div><h3>best per ending</h3><ul>${bestLines||'<li class="locked">no runs yet</li>'}</ul></div>
     <div><h3>universe collapse</h3><ul><li class="${codex.universeCollapse?'':'locked'}">${codex.universeCollapse?`∅ recorded ×${codex.universeCollapse} — new game+ awaits`:'??? kill what ends runs'}</li></ul></div>
     <div><h3>set bonuses</h3><ul>${sets}</ul></div>
+    <div><h3>fusions</h3><ul>${FUSIONS.map(f=>{
+      const n = codex.fusions[f.id]||0;
+      if (n) return `<li>⬢ <b>${f.name}</b> ×${n} — ${f.parents.map(id=>findDef(id)?.name||id).join(' + ')}</li>`;
+      const known = f.parents.filter(id=>G?.orbsOwned?.[id]);
+      return `<li class="locked">${known.length?known.map(id=>findDef(id)?.name).join(' + ')+' + ???':'??? + ???'}</li>`;
+    }).join('')}</ul></div>
     <div><h3>cursed observations</h3><ul>${cursed}</ul></div>
     <div><h3>chaos</h3><ul><li>✳ chaos counts as every element at half points for set bonuses, and rolls its element per hit.</li></ul></div>
     <div><h3>themes</h3><ul>${THEMES.map(t=>`<li class="${themeUnlocked(t.id)?'':'locked'}">${themeUnlocked(t.id)?`${t.glyph} ${t.name}${settings.theme===t.id?' · active':''}`:'???'}</li>`).join('')}</ul></div>
@@ -5065,4 +5204,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   openResim, importReplayData, resimSeekStep, resimStep, doReroll, doSkip,
   recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV,
   enemyCollisionStep, enemyMass, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow,
-  levelCapFor, atLevelCap, offerPool, maybeEvolution, applyEvolution, renderEvolution, traits:()=>G?.traits };
+  levelCapFor, atLevelCap, offerPool, maybeEvolution, applyEvolution, renderEvolution, traits:()=>G?.traits,
+  makeFusedDef, eligibleFusions, fusionOffer, applyFusion, hasEffect, snapshotState, restoreSnapshot };
