@@ -34,7 +34,7 @@ function initAudio(){
 const EL_FREQ = { neutral:220, fire:180, wood:262, void:110, shield:330, poison:196,
   holy:523, dark:147, frost:659, earth:131, metal:440, lightning:880, air:392, chaos:311 };
 function sfx(kind, element){
-  if (!AC || settings.muted) return;
+  if (RESIM || !AC || settings.muted) return;
   const now = AC.currentTime;
   if (lastSfx[kind] && now - lastSfx[kind] < 0.05) return; // throttle glitch
   lastSfx[kind] = now;
@@ -47,7 +47,7 @@ function sfx(kind, element){
     gn.gain.exponentialRampToValueAtTime(0.0001, now+dur);
     o.connect(gn); gn.connect(masterGain); o.start(now); o.stop(now+dur+0.02);
   };
-  if (kind==='hit') tone((EL_FREQ[element]||220) * (0.9+rng()*0.2), 0.07, 'square', 0.05);
+  if (kind==='hit') tone((EL_FREQ[element]||220) * (0.9+Math.random()*0.2), 0.07, 'square', 0.05);
   else if (kind==='kill') tone(520, 0.12, 'sawtooth', 0.06, 90);
   else if (kind==='level'){ [440,554,659,880].forEach((f,i)=>setTimeout(()=>AC&&tone(f,0.16,'triangle',0.09), i*70)); }
   else if (kind==='ultimate') tone(880, 1.6, 'sawtooth', 0.12, 55);
@@ -75,6 +75,8 @@ function elColor(el){
   let col = hexLerp(base, pal[el] || '#fff', settings.strength/100);
   if (settings.theme==='void' && themeUnlocked('void')) // void theme desaturates; glyph/shape identity untouched
     col = hexLerp(col, '#9aa4b2', 0.55);
+  const tr = (typeof currentTraits==='function') ? currentTraits() : null;
+  if (tr && tr.drift) col = hueRotate(col, tr.drift); // seed palette drift; glyph/shape identity untouched
   return col;
 }
 
@@ -83,6 +85,7 @@ function elColor(el){
 // fixed-step update (1/60) + step-indexed inputs = deterministic replay:
 // seed + inputs re-simulates the run. snapshot ghost remains as fallback.
 let pendingSeed = null;
+let RESIM = false; // replay re-simulation: suppress recording/side effects
 function rng(){
   if (!G) return Math.random();
   let a = G.rngState|0; a = a + 0x6D2B79F5 | 0; G.rngState = a;
@@ -91,6 +94,69 @@ function rng(){
   return ((t ^ t>>>14)>>>0) / 4294967296;
 }
 const STEP = 1/60;
+
+// ---------- seed traits (oz round 21) ----------
+// a seed is more than spawn/offer order: deterministic traits derived
+// from the seed hash WITHOUT consuming the run rng stream (resim-safe).
+// cosmetic + light behavioral only; no balance break. daily seed gets
+// traits too, same for everyone that day.
+function seedHash32(n){ let x=(n>>>0)||1; x=Math.imul(x^x>>>16,0x45d9f3b); x=Math.imul(x^x>>>16,0x45d9f3b); return (x^x>>>16)>>>0; }
+function parseSeed(str){
+  if (str==null) return null;
+  const t=String(str).trim(); if (!t) return null;
+  if (/^\d+$/.test(t)) return Number(t)>>>0;
+  let h=2166136261; for (const c of t.toLowerCase()) h=Math.imul(h^c.charCodeAt(0),16777619);
+  return h>>>0;
+}
+const GLYPH_SETS = [
+  { name:'standard glyphs', map:{} },
+  { name:'rune glyphs', map:{ fire:'ᚠ', water:'ᛚ', earth:'ᚢ', air:'ᚨ', frost:'ᛁ', wood:'ᛒ', metal:'ᛏ', lightning:'ᛋ', poison:'ᚦ', void:'ᚾ', holy:'ᛟ', dark:'ᛗ', shield:'ᛉ', neutral:'ᚱ', chaos:'ᛈ' } },
+  { name:'sigil glyphs', map:{ fire:'♨', water:'≈', earth:'▦', air:'≋', frost:'✳', wood:'♣', metal:'⚙', lightning:'ϟ', poison:'☣', void:'○', holy:'✚', dark:'☽', shield:'⛨', neutral:'•', chaos:'⁂' } },
+];
+function seedTraits(seed){
+  const h = seedHash32(seed>>>0);
+  const pick = (arr,shift)=>arr[(h>>>shift)%arr.length];
+  const drift = ((h>>>3)%25)-12; // palette hue jitter degrees
+  const pattern = pick(['graph grid','dot lattice','diagonal hatch','concentric rings'],8);
+  const gait = pick([
+    { name:'steady horde', amp:0, freq:0 },
+    { name:'wobbly horde', amp:9, freq:2.6 },
+    { name:'drifting horde', amp:15, freq:1.4 },
+    { name:'jitter horde', amp:5, freq:5.2 },
+  ],11);
+  const pegBias = pick(['staggered','diamond','ring','diagonal'],14);
+  const flavor = pick([
+    { name:'plain power-ups', rateMul:1, rarityMul:1 },
+    { name:'generous power-ups', rateMul:1.25, rarityMul:1.15 },
+    { name:'stingy power-ups', rateMul:0.8, rarityMul:1.3 },
+    { name:'wild power-ups', rateMul:1.1, rarityMul:1.6 },
+  ],17);
+  const glyphSet = GLYPH_SETS[(h>>>20)%GLYPH_SETS.length];
+  const labels = [];
+  if (drift) labels.push(`palette drift ${drift>0?'+':''}${drift}°`);
+  labels.push(pattern, gait.name, `${pegBias} peg bias`, flavor.name, glyphSet.name);
+  return { drift, pattern, gait, pegBias, flavor, glyphSet, labels };
+}
+let homeSeed = null; // seed typed/shared on home, traits preview
+function currentTraits(){
+  const seed = G ? G.seed : (homeSeed!=null ? homeSeed : null);
+  return seed==null ? null : seedTraits(seed);
+}
+function elGlyph(el){
+  const tr = currentTraits();
+  return (tr && tr.glyphSet.map[el]) || ELEMENTS[el]?.glyph || '?';
+}
+function hueRotate(hex, deg){
+  if (!deg || !/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+  let [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255);
+  const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn;
+  let h=0; if (d){ if(mx===r)h=((g-b)/d)%6; else if(mx===g)h=(b-r)/d+2; else h=(r-g)/d+4; h*=60; if(h<0)h+=360; }
+  const l=(mx+mn)/2, sat=d? d/(1-Math.abs(2*l-1)) : 0;
+  h=(h+deg+360)%360;
+  const c=(1-Math.abs(2*l-1))*sat, x=c*(1-Math.abs((h/60)%2-1)), m=l-c/2;
+  const rgb = h<60?[c,x,0]:h<120?[x,c,0]:h<180?[0,c,x]:h<240?[0,x,c]:h<300?[x,0,c]:[c,0,x];
+  return '#'+rgb.map(v=>Math.round((v+m)*255).toString(16).padStart(2,'0')).join('');
+}
 
 // ---------- game state ----------
 let G = null; // run state
@@ -152,7 +218,7 @@ function newRun(resume){
     auraTimer:0.25, auraPulseTimer:3, auraPulseT:0, zones:[], absolutionBudget:0,
     pegEvent:null, pegNext:80, pegCount:0, attrCd:{},
     combo:0, comboTimer:0, comboBest:0, comboHalveAt:-9,
-    powerups:[], activePower:{}, powerNext:40, hordeBuffUntil:0,
+    powerups:[], activePower:{}, powerNext:40, hordeBuffUntil:0, showerQueue:0, showerTimer:0,
   };
   G.seed = pendingSeed!=null ? pendingSeed>>>0 : (Math.random()*4294967296)>>>0;
   pendingSeed = null;
@@ -171,6 +237,7 @@ function newRun(resume){
   G.attrCd = G.attrCd || {};
   replayReset(resume); sessionLogReset();
   rebuildStats();
+  captureCheckpoint(true); // step-0 / resume-point state: resim anchor
   return G;
 }
 function findDef(id){
@@ -194,18 +261,19 @@ const REPLAY_WINDOW = 30, REPLAY_HZ = 10;
 let RP = null; // recorder, deliberately outside G so saveRun never sees it
 const r3 = v => Math.round(v*1000)/1000;
 function replayReset(resume){
-  RP = { version:1, kind:'seeded-full+rolling-30s-ghost',
+  RP = { version:2, kind:'seeded-resim+rolling-30s-ghost',
     seed: G.seed, resumed: !!resume,
     daily:null, startedAt:new Date().toISOString(),
-    inputs:[], events:[], frames:[], lastSnap:-1, lastInputT:-1, lastInputX:null };
+    inputs:[], events:[], frames:[], launcher:[], checkpoints:[],
+    lastSnap:-1, lastInputT:-1, lastInputX:null, lastLauncherSample:null, lastCheckpointStep:-9999 };
 }
 function replayInput(type, data){
-  if (!RP || !G) return;
+  if (RESIM || !RP || !G) return;
   RP.inputs.push(Object.assign({ t:r3(G.t), step:G.step||0, type }, data||{}));
   if (RP.inputs.length>20000) RP.inputs.splice(0, RP.inputs.length-20000);
 }
 function replayEvent(type, data){
-  if (!RP || !G) return;
+  if (RESIM || !RP || !G) return;
   RP.events.push(Object.assign({ t:r3(G.t), step:G.step||0, type }, data||{}));
   if (RP.events.length>6000) RP.events.splice(0, RP.events.length-6000);
 }
@@ -213,7 +281,7 @@ function replayEvent(type, data){
 // enemy [x,y,r,hpFrac,shape,affinity,affixGlyphs,elite] · ball [x,y,r,element]
 // zone [x,y,r,element]
 function replaySnapshot(){
-  if (!RP || !G) return;
+  if (RESIM || !RP || !G) return;
   RP.frames.push({
     t:r3(G.t), lx:r3(G.launcherX), fw:Math.round(G.fw), fwMax:Math.round(G.fwMax),
     armor:Math.floor(G.armor), level:G.level, kills:G.kills,
@@ -225,6 +293,7 @@ function replaySnapshot(){
     zones:(G.zones||[]).slice(0,32).map(z=>[r3(z.x/W), r3(z.y/H), r3(z.r/W), z.element]),
     pegs:(G.pegEvent?.pegs||[]).filter(pg=>!pg.dead).slice(0,64).map(pg=>[r3(pg.x/W),r3(pg.y/H),pg.solid?1:0,pg.charge||0]),
     combo:G.combo||0,
+    shrapnel:(G.shrapnel||[]).filter(sh=>sh.t>=0).slice(0,24).map(sh=>[r3(sh.x/W),r3(sh.y/H),sh.main?1:0,Math.round(sh.dmg||0)]),
     powerups:(G.powerups||[]).slice(0,8).map(pu=>[r3(pu.x/W),r3(pu.y/H),pu.type,pu.rarity,r3(pu.shieldHp/Math.max(1,pu.maxShield))]),
   });
   const cutoff = G.t - REPLAY_WINDOW - 0.5;
@@ -234,22 +303,25 @@ function replaySnapshot(){
 }
 // called every animation frame; cheap no-op between 10hz ticks
 function replayCapture(){
+  if (RESIM) return;
   sessionLogTick();
   if (!RP || !G || G.paused || G.levelup || G.ended || G.ending) return;
-  if (G.t - RP.lastInputT >= 0.2 &&
-      (RP.lastInputX===null || Math.abs(G.launcherX-RP.lastInputX) > 0.002)){
-    replayInput('launcher', { x:r3(G.launcherX) });
-    RP.lastInputT = G.t; RP.lastInputX = G.launcherX;
-  }
+  RP.finalStep = G.step||0;
+  if ((G.step||0) - RP.lastCheckpointStep >= 600) captureCheckpoint(); // every ~10s
   if (G.t - RP.lastSnap >= 1/REPLAY_HZ) replaySnapshot();
 }
 function replayExportData(){
   if (!RP) return null;
   const frames = RP.frames;
   return {
-    game:'sigsegv', replayVersion:1, kind:RP.kind,
-    note:'deterministic: seeded rng + fixed-step 1/60; seed+step-indexed inputs re-simulate the full run. 10hz ghost snapshots (last 30s) kept as fallback viewer',
-    seed:RP.seed, daily:RP.daily, startedAt:RP.startedAt,
+    game:'sigsegv', replayVersion:2, kind:RP.kind,
+    note:'resim: seed + checkpoints (full state incl rng, ~10s) + step-indexed inputs + launcher stream re-simulate the run. 10hz ghost snapshots (last 30s) kept as fallback viewer',
+    seed:RP.seed, daily:RP.daily, resumed:RP.resumed, startedAt:RP.startedAt,
+    field:{ w:Math.round(W), h:Math.round(H) },
+    tuning:Object.assign({}, tuning),
+    finalStep:RP.finalStep ?? (G?G.step:0),
+    finalHash:G?stateHash(G):null,
+    seedTraits:seedTraits(RP.seed).labels,
     exportedAt:new Date().toISOString(),
     window: frames.length ? { from:frames[0].t, to:frames[frames.length-1].t,
       seconds:r3(frames[frames.length-1].t-frames[0].t), hz:REPLAY_HZ } : null,
@@ -260,6 +332,7 @@ function replayExportData(){
     legend:{ enemy:'[x,y,r,hpFrac,shape,affinity,affixGlyphs,elite] normalized coords',
       ball:'[x,y,r,element]', zone:'[x,y,r,element]' },
     inputs:RP.inputs, events:RP.events, frames,
+    launcher:RP.launcher, checkpoints:thinCheckpoints(RP.checkpoints),
   };
 }
 function downloadReplay(){
@@ -276,8 +349,199 @@ function downloadReplay(){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
 }
-// viewer state; render() branches to drawReplay() while open
-const RV = { open:false, playing:false, t:0, speed:1, from:'screen-pause' };
+// ---------- replay resim (oz round 21) ----------
+// viewer actually re-simulates: checkpoint (full state incl rngState)
+// + step-indexed inputs + per-step launcher stream through update().
+// scrub = restore nearest checkpoint <= target, step forward. ghost
+// snapshots remain fallback for old exports without checkpoints.
+function snapshotState(){
+  if (!G) return null;
+  const { currentOffers, ending, boss, ...rest } = G;
+  const body = JSON.parse(JSON.stringify(rest, (k,v)=>{
+    if (v===Infinity) return '__inf';
+    if (v && typeof v==='object' && v.id && (v.tags || v.shape) && (v.kind || v.weight!=null || v.radius!=null))
+      return { __def:v.id };
+    if (v instanceof Map) return { __map:[...v.entries()] };
+    return v;
+  }));
+  return { step:G.step||0, t:r3(G.t), body,
+    offers:(currentOffers||[]).map(o=> o.ultimate
+      ? { ultimate:o.ultimate.id }
+      : { id:o.def.id, curses:(o.curses||[]).map(c=>c.id) }),
+    ending: ending ? { ult:ending.ult.id, t:ending.t, seed:ending.seed } : null };
+}
+function restoreSnapshot(snap){
+  const body = JSON.parse(JSON.stringify(snap.body), (k,v)=>{
+    if (v==='__inf') return Infinity;
+    if (v && typeof v==='object' && v.__def)
+      return findDef(v.__def) || ENEMIES.find(e=>e.id===v.__def) || v;
+    if (v && typeof v==='object' && v.__map) return new Map(v.__map);
+    return v;
+  });
+  G = body;
+  G.currentOffers = (snap.offers||[]).map(o=> o.ultimate
+    ? { ultimate:ULTIMATES.find(u=>u.id===o.ultimate) }
+    : { def:findDef(o.id),
+        curses:(o.curses||[]).map(cid=>(findDef(o.id)?.cursePool||[]).find(c=>c.id===cid)).filter(Boolean) });
+  G.ending = snap.ending ? { ult:ULTIMATES.find(u=>u.id===snap.ending.ult),
+    t:snap.ending.t, seed:snap.ending.seed } : null;
+  G.boss = (G.enemies||[]).find(e=>e.boss && !e.dead) || null;
+  G.particles = G.particles||[]; G.texts = G.texts||[]; G.shrapnel = G.shrapnel||[];
+  rebuildStats();
+  return G;
+}
+function stateHash(g){
+  if (!g) return null;
+  const parts = [g.step, r3(g.t), g.level, g.kills, Math.round(g.fw*10), Math.floor(g.armor),
+    g.rngState, JSON.stringify(g.orbsOwned),
+    g.picks.map(p=>p.id+p.lvl).join(','),
+    (g.enemies||[]).filter(e=>!e.dead).map(e=>`${Math.round(e.x)},${Math.round(e.y)},${Math.round(e.hp)}`).join(';'),
+    (g.balls||[]).map(b=>`${Math.round(b.x)},${Math.round(b.y)}`).join(';')];
+  let h = 2166136261;
+  const str = parts.join('|');
+  for (let i=0;i<str.length;i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  return (h>>>0).toString(16).padStart(8,'0');
+}
+function captureCheckpoint(force){
+  if (RESIM || !RP || !G) return;
+  if (!force && (G.step||0)-RP.lastCheckpointStep < 600) return;
+  RP.lastCheckpointStep = G.step||0;
+  RP.checkpoints.push(snapshotState());
+  if (RP.checkpoints.length>160) RP.checkpoints.splice(1, RP.checkpoints.length-160);
+}
+function thinCheckpoints(cps){
+  if (!cps || cps.length<=48) return cps||[];
+  const keep = [cps[0]];
+  const stride = (cps.length-2)/46;
+  for (let i=1;i<47;i++) keep.push(cps[Math.round(i*stride)]);
+  keep.push(cps[cps.length-1]);
+  return keep;
+}
+// per-step launcher stream: sampled at the step boundary, exactly the
+// x/vx update() will see. drag + keyboard both land here.
+function recordLauncherSample(){
+  if (RESIM || !RP || !G) return;
+  const x = G.launcherX, vx = G.launcherVX||0; // raw floats: rounding drifts bounces
+  const last = RP.lastLauncherSample;
+  if (!last || last[1]!==x || last[2]!==vx){
+    const sample = [G.step||0, x, vx];
+    RP.launcher.push(sample);
+    RP.lastLauncherSample = sample;
+    if (RP.launcher.length>120000) RP.launcher.splice(0, RP.launcher.length-120000);
+  }
+}
+function resimDataUsable(d){
+  return !!(d && d.seed!=null && Array.isArray(d.inputs) &&
+    ((d.checkpoints&&d.checkpoints.length) || (d.replayVersion>=2 && !d.resumed)));
+}
+function applyResimInput(inp){
+  if (inp.type==='pick'){
+    if (!G.levelup) return;
+    const offer = (G.currentOffers||[]).find(o=> inp.ultimate
+      ? o.ultimate?.id===inp.ultimate : o.def?.id===inp.id);
+    if (!offer) return;
+    if (!offer.ultimate) declineOfferedUltimates();
+    applyOffer(offer);
+    G.levelup = false;
+    if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
+  } else if (inp.type==='reroll'){ doReroll(); }
+  else if (inp.type==='skip'){ doSkip(); }
+  else if (inp.type==='ultimate-fire'){
+    const ult = ULTIMATES.find(u=>u.id===inp.id);
+    if (ult) startEnding(ult);
+  } else if (inp.type==='pause'){ G.paused = true; }
+  else if (inp.type==='resume'){ G.paused = false; }
+}
+function resimStep(){
+  const d = RV.data; if (!d || !G) return false;
+  const next = (G.step||0)+1;
+  const ls = RV.launcherByStep.get(next);
+  if (ls){ G.launcherX = ls[1]; G.launcherVX = ls[2]; }
+  for (const inp of (RV.inputsByStep.get(next)||[])) applyResimInput(inp);
+  G.step = next;
+  update(STEP);
+  if (next % 600 === 0 && !RV.checkpoints.some(c=>c.step===next))
+    RV.checkpoints.push(snapshotState());
+  return !G.ended && next < (d.finalStep||next);
+}
+function resimSeekStep(target){
+  const d = RV.data; if (!d) return;
+  target = clamp(Math.round(target), 0, d.finalStep||0);
+  let cp = null;
+  for (const c of RV.checkpoints) if (c.step<=target && (!cp || c.step>cp.step)) cp = c;
+  if (!cp || (G && G.step>target && cp.step>target)) cp = RV.checkpoints[0];
+  if (!G || G.step>target || (cp && cp.step>G.step)) restoreSnapshot(cp);
+  let guard = 0;
+  while (G.step < target && !G.ended && guard++ < 300000){
+    if (!resimStep() && G.step>=target) break;
+    if (G.ended) break;
+  }
+  RV.t = G.t;
+  syncReplayControls();
+}
+function openResim(data, from){
+  RV.live = { G, RP, SL, S, W, H, tuning:Object.assign({}, tuning) };
+  RV.data = data; RV.mode = 'resim'; RV.from = from || 'screen-start';
+  RV.checkpoints = (data.checkpoints||[]).slice();
+  RV.inputsByStep = new Map();
+  for (const inp of data.inputs||[]){
+    const key = (inp.step||0)+1; // recorded at last executed step
+    if (!RV.inputsByStep.has(key)) RV.inputsByStep.set(key, []);
+    RV.inputsByStep.get(key).push(inp);
+  }
+  RV.launcherByStep = new Map((data.launcher||[]).map(s=>[s[0], s]));
+  // legacy exports: launcher was an input type
+  for (const inp of data.inputs||[])
+    if (inp.type==='launcher') RV.launcherByStep.set((inp.step||0)+1, [inp.step+1, inp.x, 0]);
+  if (data.tuning) Object.assign(tuning, data.tuning);
+  if (data.field){ W = data.field.w; H = data.field.h; }
+  RESIM = true;
+  if (RV.checkpoints.length){
+    restoreSnapshot(RV.checkpoints[0]);
+  } else {
+    pendingSeed = data.seed>>>0;
+    newRun(null);
+    RV.checkpoints = [snapshotState()];
+  }
+  G.daily = data.daily||null;
+  RP = null; SL = null;
+  RV.open = true; RV.t = G.t; RV.acc = 0;
+  RV.playing = !settings.reduced;
+  buildReplayMarkers(); syncReplayControls();
+  $('replay-title').textContent = `↺ replay — resim seed ${data.seed}`;
+  $('replay-note').textContent = 're-simulation: checkpoint + step-indexed inputs through the real engine. scrub seeks via checkpoints. ◆ pick · ▲ level · damage glyphs.';
+  show('screen-replay');
+}
+function closeResim(){
+  RESIM = false;
+  if (RV.live){
+    G = RV.live.G; RP = RV.live.RP; SL = RV.live.SL; S = RV.live.S;
+    Object.assign(tuning, RV.live.tuning);
+    RV.live = null;
+  }
+  resize();
+}
+function importReplayData(obj, from){
+  const data = obj?.replay || obj;
+  if (!data || data.game!=='sigsegv' || data.seed==null){
+    banner('not a sigsegv replay/bundle file'); return false;
+  }
+  if (resimDataUsable(data)){ openResim(data, from); return true; }
+  // old export (resumed, no checkpoints): ghost fallback
+  RV.live = { G, RP, SL, S, W, H, tuning:Object.assign({}, tuning) };
+  RP = { frames:data.frames||[], events:data.events||[], seed:data.seed };
+  RV.data = data; RV.mode = 'ghost'; RV.from = from || 'screen-start';
+  if (RP.frames.length<2){ banner('replay has no ghost frames'); closeResim(); return false; }
+  RV.open = true; RV.t = RP.frames[0].t; RV.playing = !settings.reduced;
+  $('replay-title').textContent = `↺ replay — ghost seed ${data.seed} (old export, no checkpoints)`;
+  buildReplayMarkers(); syncReplayControls();
+  show('screen-replay');
+  return true;
+}
+
+// viewer state; render() branches to drawReplay() (ghost) while open;
+// resim renders the real field through render()
+const RV = { open:false, playing:false, t:0, speed:1, from:'screen-pause', mode:'ghost', data:null, live:null, checkpoints:[], acc:0 };
 function replayFrameAt(t){
   const f = RP?.frames||[]; if (!f.length) return null;
   let lo=0, hi=f.length-1;
@@ -285,22 +549,37 @@ function replayFrameAt(t){
   return f[lo];
 }
 function openReplay(from){
+  const data = replayExportData();
+  if (data && resimDataUsable(data) && (data.finalStep||0)>30){
+    openResim(data, from); return;
+  }
   if (!RP || RP.frames.length<2){ banner('no replay yet — play a few seconds first'); return; }
+  RV.mode='ghost'; RV.data=data; RV.live=null;
   RV.open = true; RV.from = from;
   RV.t = RP.frames[0].t;
   RV.playing = !settings.reduced; // reduced motion: starts paused, scrub manually
+  $('replay-title').textContent = '↺ replay — last 30s (ghost)';
   buildReplayMarkers(); syncReplayControls();
   show('screen-replay');
 }
 function closeReplay(){
+  const wasResim = RV.mode==='resim' || RV.live;
   RV.open = false; RV.playing = false;
+  if (wasResim) closeResim();
   show(RV.from);
+  if (RV.from==='screen-start') refreshStart();
 }
 function buildReplayMarkers(){
   const box = $('replay-markers'); box.innerHTML = '';
-  const f = RP.frames, t0=f[0].t, span=Math.max(0.1, f[f.length-1].t-t0);
-  for (const ev of RP.events){
-    if (ev.t<t0 || ev.t>t0+span) continue;
+  const resim = RV.mode==='resim';
+  const events = resim ? (RV.data.events||[]) : (RP?.events||[]);
+  const f = RP?.frames||[];
+  const t0 = resim ? 0 : (f[0]?.t||0);
+  const span = resim ? Math.max(1, RV.data.finalStep||1)
+    : Math.max(0.1, (f[f.length-1]?.t||0)-t0);
+  for (const ev of events){
+    const pos = resim ? (ev.step||0) : ev.t;
+    if (pos<t0 || pos>t0+span) continue;
     let glyph=null, cls='';
     if (ev.type==='damage') glyph = ev.glyph||'✸';
     else if (ev.type==='levelup'){ glyph='▲'; cls='mk-level'; }
@@ -309,13 +588,23 @@ function buildReplayMarkers(){
     if (!glyph) continue;
     const m = document.createElement('span');
     m.textContent = glyph; m.className = cls;
-    m.style.left = ((ev.t-t0)/span*100)+'%';
+    m.style.left = ((pos-t0)/span*100)+'%';
     m.title = `${fmtTime(ev.t)} ${ev.type}${ev.source?' '+ev.source:''}${ev.amount?' -'+Math.round(ev.amount):''}${ev.id?' '+ev.id:''}`;
-    m.onclick = ()=>{ RV.t = ev.t; RV.playing=false; syncReplayControls(); };
+    m.onclick = ()=>{ RV.playing=false;
+      if (RV.mode==='resim') resimSeekStep(ev.step||0);
+      else { RV.t = ev.t; syncReplayControls(); } };
     box.appendChild(m);
   }
 }
 function syncReplayControls(){
+  if (RV.mode==='resim' && RV.data){
+    const finalStep = Math.max(1, RV.data.finalStep||1);
+    $('replay-scrub').value = Math.round(clamp((G?.step||0)/finalStep,0,1)*1000);
+    $('replay-time').textContent = `${fmtTime(G?.t||0)} · step ${G?.step||0}/${finalStep} · fw ${Math.ceil(G?.fw||0)} · hash ${stateHash(G)||'—'}`;
+    $('btn-replay-play').textContent = RV.playing ? '⏸ pause' : '▶ play';
+    $('btn-replay-speed').textContent = `speed ×${RV.speed}`;
+    return;
+  }
   const f = RP?.frames||[]; if (!f.length) return;
   const t0=f[0].t, t1=f[f.length-1].t, span=Math.max(0.1,t1-t0);
   $('replay-scrub').value = Math.round(clamp((RV.t-t0)/span,0,1)*1000);
@@ -349,6 +638,13 @@ function drawReplay(){
     ctx.fillStyle='#ffd24d'; ctx.font='bold 15px monospace'; ctx.textAlign='center';
     ctx.fillText(def?def.glyph:'✦', pu[0]*W, pu[1]*H+5);
   }
+  for (const sh of (fr.shrapnel||[])){
+    ctx.font=`bold ${sh[2]?26:20}px monospace`; ctx.textAlign='center';
+    ctx.lineWidth=4; ctx.strokeStyle='#1a0d08'; ctx.strokeText('✸', sh[0]*W, sh[1]*H+8);
+    ctx.fillStyle='#ffb199'; ctx.fillText('✸', sh[0]*W, sh[1]*H+8);
+    if (sh[2]){ ctx.fillStyle='#ff7a59'; ctx.font='bold 13px monospace';
+      ctx.fillText(`✸ -${sh[3]}`, sh[0]*W, fy-22); }
+  }
   if (fr.combo>=2){ ctx.fillStyle='#ffd24d'; ctx.font='bold 18px monospace'; ctx.textAlign='right';
     ctx.fillText(`×${fr.combo} combo`, W-12, ly-40); }
   ctx.fillStyle = elColor('shield'); ctx.fillRect(0, fy, W, 5);
@@ -358,7 +654,7 @@ function drawReplay(){
     const x=e[0]*W, y=e[1]*H, r=Math.max(3,e[2]*W), col=elColor(e[5]);
     drawShape(e[4], x, y, r, '#1b2739', col);
     ctx.fillStyle=col; ctx.font=`bold ${Math.max(11,r)}px monospace`;
-    ctx.fillText(ELEMENTS[e[5]]?.glyph||'?', x, y+r*0.4);
+    ctx.fillText(elGlyph(e[5]), x, y+r*0.4);
     if (e[6]){ ctx.fillStyle='#ffd24d'; ctx.font='12px monospace'; ctx.fillText(e[6], x, y-r-12); }
     if (e[7] || e[3]<1){
       ctx.fillStyle='#0d1420'; ctx.fillRect(x-r, y-r-8, r*2, 4);
@@ -389,13 +685,13 @@ function drawReplay(){
 // summaries. Bounded (cap + truncation counter), negligible perf (pushes
 // only). Export .json / .log / clipboard from pause + crashdump; the debug
 // bundle button packages this + the replay JSON together.
-const BUILD = 'sigsegv round 19 (repulsion true field + peg chain zap)';
+const BUILD = 'sigsegv round 21 (shrapnel volley + replay resim + seed traits)';
 let SL = null;
 function sessionLogReset(){
   SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
 }
 function slog(type, data){
-  if (!SL) return;
+  if (RESIM || !SL) return;
   SL.entries.push(Object.assign({ t:G?r3(G.t):0, type }, data||{}));
   if (SL.entries.length>8000){
     const drop = SL.entries.length-8000;
@@ -725,7 +1021,7 @@ function applyOffer(offer){
     const owned = G.picks.find(p=>p.id===def.id);
     if (owned) owned.lvl++;
     else G.picks.push({ id:def.id, lvl:1, curses:(offer.curses||[]).map(c=>c.id) });
-    if (def.id==='duck'){ codex.secret = Math.max(codex.secret, G.picks.find(p=>p.id==='duck').lvl); store.set('codex',codex); }
+    if (def.id==='duck' && !RESIM){ codex.secret = Math.max(codex.secret, G.picks.find(p=>p.id==='duck').lvl); store.set('codex',codex); }
   }
   rebuildStats();
   if (def.id==='plating') gainArmor(25); // one-time grant, not in apply
@@ -748,7 +1044,7 @@ function checkSets(){
       G.setsActive[set.id] = tier;
       banner(`set bonus unlocked: ${set.name}${tier>=2?' (evolved)':''}`);
       slog('set-unlock', { id:set.id, tier });
-      codex.sets[set.id] = Math.max(codex.sets[set.id]||0, tier); store.set('codex',codex);
+      if (!RESIM){ codex.sets[set.id] = Math.max(codex.sets[set.id]||0, tier); store.set('codex',codex); }
     }
   }
 }
@@ -970,12 +1266,28 @@ function killEnemy(en, element){
     addText(en.x, en.y-en.r-12, '❧ canopy absorbed ✸', elColor('wood'), true, true);
   }
   if (en.affixes.some(a=>a.explode) && !S.canopyBlockExplode){
-    // explosive affix: shrapnel visibly flies to the firewall, THEN damages
-    // it (was: instant remote damage with no readable source — oz round 5)
+    // explosive affix (oz round 21: bundle seed 2338250099 — shrapnel
+    // fired 3x for -25.5, killing blow included, oz never saw it: one
+    // 18px glyph, 0.5s flight, amid 27-51 enemies). now a volley:
+    // 5 shards, staggered arcs, trails, target marker on the firewall,
+    // warning text with the damage number. information, not particles:
+    // never gated by particles/reduced-motion, own array, cap-safe.
     const dmg = en.affixes.find(a=>a.explode).explode;
     burst(en.x, en.y, 'fire', 18);
-    addText(en.x, en.y-en.r-10, '✸', '#ff7a59', true);
-    G.shrapnel.push({ x:en.x, y:en.y, sx:en.x, sy:en.y, tx:en.x, ty:firewallY(), t:0, dur:0.5, dmg });
+    glyphPop(en.x, en.y, 'fire', '✸');
+    addText(en.x, en.y-en.r-14, `✸ shrapnel incoming -${Math.round(dmg)}`, '#ff7a59', true, true);
+    slog('shrapnel-spawn', { dmg:Math.round(dmg*10)/10, x:Math.round(en.x), y:Math.round(en.y) });
+    replayEvent('shrapnel', { dmg:Math.round(dmg) });
+    const dist = Math.max(60, en.y - firewallY());
+    const dur = clamp(0.55 + dist/700, 0.75, 1.25); // readable flight, even point-blank
+    const tx = clamp(en.x, 24, W-24);
+    for (let i=0;i<5;i++){
+      const spread = (i-2)*16;
+      G.shrapnel.push({ x:en.x, y:en.y, sx:en.x+spread*0.4, sy:en.y,
+        tx:clamp(tx+spread,16,W-16), ty:firewallY(), t:-i*0.07, dur,
+        dmg: i===2 ? dmg : 0, main:i===2, trail:[] });
+    }
+    if (G.shrapnel.length>60) G.shrapnel.splice(0, G.shrapnel.length-60);
   }
   if (S.cdRefundOnKill){ for (const id of Object.keys(G.orbTimers))
       G.orbTimers[id] = Math.max(0, G.orbTimers[id]-S.cdRefundOnKill);
@@ -1016,7 +1328,7 @@ function killEnemy(en, element){
     slog('boss-kill', { id:en.def.id, name:en.name, mega:!!en.mega, kills:G.kills });
     banner(en.mega ? 'segfault prime killed — universe collapse recorded' : `${en.name} down`);
     G.guaranteedRare = true; G.rerolls+=2;
-    if (en.mega){ codex.universeCollapse = (codex.universeCollapse||0)+1; store.set('codex',codex); }
+    if (en.mega && !RESIM){ codex.universeCollapse = (codex.universeCollapse||0)+1; store.set('codex',codex); }
     if (G.boss===en) G.boss=null;
     sfx('bossdown');
   }
@@ -1160,8 +1472,10 @@ function burst(x,y,element,n,radius){
   if (settings.reduced || settings.particles===0) return;
   n = Math.round(n*settings.particles);
   for (let i=0;i<n && G.particles.length<420;i++)
-    G.particles.push({kind:'spark', x, y, vx:rand(-130,130), vy:rand(-130,130),
-      life:rand(0.25,0.6), max:0.6, element});
+    // cosmetic only: Math.random so particle settings never perturb the
+    // seeded gameplay stream (replay resim must not depend on particles)
+    G.particles.push({kind:'spark', x, y, vx:(Math.random()*2-1)*130, vy:(Math.random()*2-1)*130,
+      life:0.25+Math.random()*0.35, max:0.6, element});
 }
 function addText(x,y,str,color,big,force){
   // force = firewall attribution: never dropped by the floating-text cap,
@@ -1171,6 +1485,7 @@ function addText(x,y,str,color,big,force){
   G.texts.push({x,y,str,color,life:0.8,big:!!big});
 }
 function banner(msg){
+  if (RESIM) return;
   const el = $('banner'); el.textContent = msg; el.classList.remove('hidden');
   clearTimeout(banner._t); banner._t = setTimeout(()=>el.classList.add('hidden'), 2600);
 }
@@ -1201,6 +1516,7 @@ function ultElementLabel(ult){
   return ult.elements ? Object.keys(ult.elements).join('+') : ult.element;
 }
 function refreshArmedButton(){
+  if (RESIM) return;
   const btn = $('btn-ultimate'); if (!btn || !G) return;
   const id = (G.armedUltimates||[])[0] ||
     ULTIMATES.find(u=>u.trigger==='chosen' && G.ultOffer[u.id]?.armed)?.id;
@@ -1234,15 +1550,17 @@ function startEnding(ult){
   slog('ultimate-fire', { id:ult.id, trigger:ult.trigger });
   sfx('ultimate');
   G.ending = { ult, t:0, seed:rng()*1000 };
-  $('screen-levelup').classList.add('hidden'); G.levelup=false;
-  $('btn-supernova').classList.add('hidden');
-  $('btn-ultimate').classList.add('hidden');
+  G.levelup=false;
+  if (!RESIM){ $('screen-levelup').classList.add('hidden');
+    $('btn-supernova').classList.add('hidden');
+    $('btn-ultimate').classList.add('hidden'); }
 }
 function endRun(ult){
   if (G.ended) return; G.ended = true;
   replaySnapshot(); // final ghost frame, incl. the killing moment
   replayEvent('ending', { id:ult?ult.id:'segfault' });
   slogSummary('final-summary');
+  if (RESIM) return; // resim: state is the deliverable, no codex/ui writes
   slog('ending', { id:ult?ult.id:'segfault', level:G.level, kills:G.kills,
     cause:ult?ult.name:((G.damageLog||[]).length
       ? `${G.damageLog[G.damageLog.length-1].glyph} ${G.damageLog[G.damageLog.length-1].source}` : 'unknown') });
@@ -1272,6 +1590,7 @@ function endRun(ult){
   const pts = elementPoints();
   $('crashdump').textContent =
 `exit code: ${ult?0:139}
+seed: ${G.seed}${G.daily?' daily '+G.daily:''} · traits: ${seedTraits(G.seed).labels.join(', ')}
 ending: ${ult?ult.name+' ('+ult.trigger+')':'firewall breached'+((G.damageLog||[]).length?` by ${G.damageLog[G.damageLog.length-1].glyph} ${G.damageLog[G.damageLog.length-1].source}`:'')}
 time: ${fmtTime(G.t)}   level: ${G.level}   kills: ${G.kills}
 score: ${score}${(G.comboBest||0)>=100?' (combo ×100: score ×2)':''}   best combo: ×${G.comboBest||0}
@@ -1579,7 +1898,7 @@ function renderEnding(lx, ly){
 
 // ---------- save / resume ----------
 function saveRun(){
-  if (!G || G.ended) return;
+  if (RESIM || !G || G.ended) return;
   const { enemies, balls, particles, texts, glyphs, ducks, boss, shrapnel, burstsFx, popsFx, currentOffers, pegEvent, powerups, ...rest } = G;
   store.set('save', { ...rest,
     enemies: enemies.filter(e=>!e.boss).slice(0,80).map(e=>({ defId:e.def.id, affinity:e.affinity,
@@ -1652,7 +1971,8 @@ function pegEventTick(dt){
     const bossSoon = BOSSES.some(bd=>!G.bossesSpawned[bd.id] && bd.at-G.t<6 && bd.at-G.t>-1);
     const bossFresh = G.boss && !G.boss.dead && G.t-(G.bossSpawnedAt||-99)<6;
     if (bossSoon || bossFresh){ G.pegNext = G.t + 8; return; }
-    const pattern = choice(PEG_PATTERNS);
+    const bias = currentTraits()?.pegBias;
+    const pattern = choice(bias ? [...PEG_PATTERNS, bias, bias] : PEG_PATTERNS); // seed peg bias
     const pts = pegPatternPoints(pattern);
     const hpBase = 26 * (1 + G.t/240);
     G.pegEvent = { pattern, phase:'telegraph', t:0, hang:rand(20,30),
@@ -1836,7 +2156,8 @@ function powerupTick(dt){
   // spawn cadence; high combo spawns sooner and rolls rarer
   if (G.t >= (G.powerNext||40) && !G.ending){
     const comboBoost = G.combo>=100?3 : G.combo>=50?2.2 : G.combo>=25?1.7 : G.combo>=10?1.35 : 1;
-    const w = { common:62, rare:26*comboBoost, epic:9*comboBoost, anomalous:1.2*comboBoost };
+    const flav = currentTraits()?.flavor || { rateMul:1, rarityMul:1 };
+    const w = { common:62, rare:26*comboBoost*flav.rarityMul, epic:9*comboBoost*flav.rarityMul, anomalous:1.2*comboBoost*flav.rarityMul };
     let total = Object.values(w).reduce((a,b)=>a+b,0), r = rng()*total, rarity='common';
     for (const [k,v] of Object.entries(w)){ r-=v; if (r<=0){ rarity=k; break; } }
     const def = choice(POWERUPS.filter(x=>x.rarity===rarity));
@@ -1848,7 +2169,7 @@ function powerupTick(dt){
     banner(`${def.glyph} power-up [${rarity}]: ${def.name} — break its shield`);
     slog('powerup-spawn', { powerup:def.id, rarity, shield:Math.round(shield), combo:G.combo });
     replayEvent('powerup', { powerup:def.id, rarity, phase:'spawn' });
-    G.powerNext = G.t + rand(30,46)/comboBoost;
+    G.powerNext = G.t + rand(30,46)/(comboBoost*flav.rateMul); // seed power-up flavor
   }
   for (const pu of (G.powerups||[])){
     pu.y -= pu.vy*dt;
@@ -1922,7 +2243,7 @@ function update(dt){
   if (G.hintIdx != null && G.hintIdx < HINTS.length){
     G.hintTimer -= dt;
     if (G.hintTimer<=0){ banner(HINTS[G.hintIdx]); G.hintIdx++; G.hintTimer = 3.2;
-      if (G.hintIdx>=HINTS.length){ G.hintIdx=null; store.set('hintsSeen', true); } }
+      if (G.hintIdx>=HINTS.length){ G.hintIdx=null; if (!RESIM) store.set('hintsSeen', true); } }
   }
   const e = effStats();
   // phases
@@ -1975,7 +2296,7 @@ function update(dt){
       if (payout==='freeze'){ const dur=4+Math.min(4,G.t/180); G.freezeUntil = G.t+dur;
         banner(`zero-day payout: horde frozen ${dur.toFixed(0)}s`); }
       if (payout==='shower'){ const n=Math.round(14*zdScale);
-        for(let i=0;i<n;i++) setTimeout(()=>{ if(G&&!G.ended) fireOrb(findDef(choice(Object.keys(G.orbsOwned))), rand(30,W-30), launcherY(), true); }, i*50);
+        G.showerQueue = (G.showerQueue||0) + n; G.showerTimer = 0; // in-sim queue, not setTimeout (resim)
         banner(`zero-day payout: orb shower ×${n}`); }
       sfx('zeroday');
       zd.meter = 0; zd.next = G.t + rand(42,60) / (1+G.t/600);
@@ -1991,15 +2312,23 @@ function update(dt){
   if (G.shrapnel?.length){
     for (const sh of G.shrapnel){
       sh.t += dt;
+      if (sh.t < 0) continue; // staggered launch
       const k = clamp(sh.t/sh.dur, 0, 1);
       sh.x = sh.sx + (sh.tx-sh.sx)*k;
-      sh.y = sh.sy + (sh.ty-sh.sy)*k - Math.sin(k*Math.PI)*36;
+      sh.y = sh.sy + (sh.ty-sh.sy)*k - Math.sin(k*Math.PI)*44;
+      sh.trail = sh.trail || [];
+      sh.trail.push([sh.x, sh.y]);
+      if (sh.trail.length>14) sh.trail.shift();
       if (k>=1 && !sh.done){ sh.done = true;
         burst(sh.tx, firewallY(), 'fire', 14);
-        damageFirewall(sh.dmg, 'fire', sh.tx, '✸', { source:'explosive shrapnel' }); }
+        glyphPop(sh.tx, firewallY(), 'fire', '✸');
+        if (sh.dmg>0) damageFirewall(sh.dmg, 'fire', sh.tx, '✸', { source:'explosive shrapnel' }); }
     }
     G.shrapnel = G.shrapnel.filter(sh=>!sh.done);
   }
+  if (G.showerQueue>0){ G.showerTimer-=dt;
+    if (G.showerTimer<=0){ G.showerTimer=0.05; G.showerQueue--;
+      fireOrb(findDef(choice(Object.keys(G.orbsOwned))), rand(30,W-30), launcherY(), true); } }
   // orb offline curse
   if (S.orbOffline){
     G.offlineTimer -= dt;
@@ -2419,6 +2748,8 @@ function update(dt){
     const bannerBoost = G.enemies.some(o=>o!==en && !o.dead && o.affixes.some(a=>a.bannerAura)
       && Math.hypot(o.x-en.x,o.y-en.y)<110) ? 1.3 : 1;
     if (en.def.zigzag && !frozen) en.x += Math.sin(G.t*3+(en.seed||0))*46*dt;
+    const gait = currentTraits()?.gait; // seed gait: light behavioral wobble
+    if (gait?.amp && !frozen && !en.boss) en.x += Math.sin(G.t*gait.freq+(en.seed||0)*3)*gait.amp*dt;
     const speedMul = bannerBoost * (frozen||en.frozen>0?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
       * ((G.orbsOwned.umbra>=5 && en.curseStacks) ? Math.max(0.45, 1-en.curseStacks*0.03) : 1)
       * S.hordeSpeedMul * tuning.enemySpeed
@@ -3217,18 +3548,37 @@ function renderPowerups(){
   }
 }
 function render(){
-  if (RV.open){ drawReplay(); return; }
+  if (RV.open && RV.mode!=='resim'){ drawReplay(); return; }
+  if (RV.open && RV.mode==='resim'){
+    // recorded field size may differ from this screen: letterbox-scale
+    const r = canvas.parentElement.getBoundingClientRect();
+    const dpr = Math.min(2, devicePixelRatio||1);
+    const vs = Math.min(r.width/W, r.height/H);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.fillStyle='#05080d'; ctx.fillRect(0,0,r.width,r.height);
+    ctx.setTransform(dpr*vs,0,0,dpr*vs, dpr*(r.width-W*vs)/2, dpr*(r.height-H*vs)/2);
+  }
   const th = currentTheme();
   ctx.fillStyle = th.bg; ctx.fillRect(0,0,W,H);
   // graph paper grid (thermal: denser heat grid)
   ctx.strokeStyle = th.grid; ctx.lineWidth = 1;
   const step = th.id==='thermal' ? 19 : 28;
-  for (let x=0;x<W;x+=step){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
-  for (let y=0;y<H;y+=step){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  const bgPattern = currentTraits()?.pattern || 'graph grid'; // seed background pattern
+  ctx.fillStyle = th.grid;
+  if (bgPattern==='dot lattice'){
+    for (let x=step/2;x<W;x+=step) for (let y=step/2;y<H;y+=step){ ctx.beginPath(); ctx.arc(x,y,1.6,0,7); ctx.fill(); }
+  } else if (bgPattern==='diagonal hatch'){
+    for (let x=-H;x<W;x+=step){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x+H,H); ctx.stroke(); }
+  } else if (bgPattern==='concentric rings'){
+    for (let r=step;r<Math.max(W,H);r+=step){ ctx.beginPath(); ctx.arc(W/2,H*0.55,r,0,7); ctx.stroke(); }
+  } else {
+    for (let x=0;x<W;x+=step){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+    for (let y=0;y<H;y+=step){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  }
   drawThemeAmbient(th, G ? G.t : performance.now()/1000);
   if (!G){ drawIdle(); return; }
   ctx.save();
-  if (G.shake>0 && !settings.reduced) ctx.translate(rand(-G.shake,G.shake), rand(-G.shake,G.shake));
+  if (G.shake>0 && !settings.reduced) ctx.translate((eHash(Math.floor(G.t*60))-0.5)*2*G.shake, (eHash(Math.floor(G.t*60)+77)-0.5)*2*G.shake); // render never consumes rng
   const pts = elementPoints();
   // world tree roots creeping (inevitable buildup visual)
   const treeP = G.ending?.ult.id==='worldtree' ? 1 : clamp((pts.wood||0)/ULTIMATES[1].points,0,1)*0.55 + G.treeProgress*0.45;
@@ -3285,7 +3635,7 @@ function render(){
   if (G.picks.some(p=>findDef(p.id)?.rarity==='cursed')){
     ctx.strokeStyle = 'rgba(255,122,217,0.5)'; ctx.lineWidth = 1.5;
     for (let i=0;i<6;i++){ ctx.beginPath(); let x=(i+0.5)*W/6, y=70;
-      ctx.moveTo(x,y); for(let j=0;j<5;j++){ x+=rand(-14,14); y+=44; ctx.lineTo(x,y); } ctx.stroke(); }
+      ctx.moveTo(x,y); for(let j=0;j<5;j++){ x+=(eHash(i*31+j*7)-0.5)*28; y+=44; ctx.lineTo(x,y); } ctx.stroke(); }
   }
   renderPassiveVisuals(fy, pts);
   renderSetVisuals(fy, pts);
@@ -3311,8 +3661,8 @@ function render(){
     ctx.fillStyle = zc; ctx.font='bold 15px monospace'; ctx.textAlign='center';
     const ng = Math.max(1, Math.ceil(frac*6));
     for (let i=0;i<ng;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*0.8);
-      ctx.fillText(ELEMENTS[z.element].glyph, z.x+Math.cos(a)*z.r*0.72, z.y+Math.sin(a)*z.r*0.72+5); }
-    ctx.fillText(ELEMENTS[z.element].glyph, z.x, z.y+5);
+      ctx.fillText(elGlyph(z.element), z.x+Math.cos(a)*z.r*0.72, z.y+Math.sin(a)*z.r*0.72+5); }
+    ctx.fillText(elGlyph(z.element), z.x, z.y+5);
   }
   // enemies: shape by base type, badge glyph by affinity, affix glyphs above // visual-site: enemy-cues
   const wildfireOn = pairSynergyActive().some(x=>x.id==='wildfire');
@@ -3378,7 +3728,7 @@ function render(){
     const col = elColor(en.affinity);
     drawShape(en.def.shape, en.x, en.y, en.r, en.flash>0?'#ffffff':'#1b2739', col);
     ctx.fillStyle = col; ctx.font = `bold ${Math.max(12,en.r)}px monospace`; ctx.textAlign='center';
-    ctx.fillText(ELEMENTS[en.affinity].glyph, en.x, en.y+en.r*0.4);
+    ctx.fillText(elGlyph(en.affinity), en.x, en.y+en.r*0.4);
     if (en.family && FAMILIES[en.family]){ ctx.font='bold 12px monospace'; ctx.fillStyle='#aebdd2';
       ctx.fillText(FAMILIES[en.family].glyph, en.x+en.r*0.8, en.y-en.r*0.6); }
     if (en.affixes.length){ ctx.fillStyle='#ffd24d'; ctx.font='bold 14px monospace';
@@ -3545,7 +3895,7 @@ function render(){
   // glyph/pattern identity, protanomaly-safe, no strobing. reduced motion:
   // static full-size shape, hold + fade.
   for (const f of (G.burstsFx||[])){
-    const fc = elColor(f.element), glyph = ELEMENTS[f.element]?.glyph || '✸';
+    const fc = elColor(f.element), glyph = elGlyph(f.element);
     const grow = settings.reduced ? 1 : clamp(f.t/0.18, 0, 1);
     const easeG = 1-(1-grow)*(1-grow);
     const rr = Math.max(3, f.r*easeG);
@@ -3640,14 +3990,28 @@ function render(){
     ctx.fillText(f.glyph, f.x, f.y+7);
     ctx.globalAlpha = 1;
   }
-  // explosive shrapnel: dashed tracer + ✸ head, source -> firewall
+  // explosive shrapnel volley (round 21): trails + big outlined ✸ heads
+  // + target chevrons on the firewall where the main shard will land.
+  // drawn late (above enemies/balls), never particle/motion gated.
   for (const sh of (G.shrapnel||[])){
-    ctx.strokeStyle='rgba(255,122,89,0.75)'; ctx.lineWidth=2; ctx.setLineDash([5,5]);
-    ctx.beginPath(); ctx.moveTo(sh.sx,sh.sy);
-    ctx.quadraticCurveTo((sh.sx+sh.tx)/2, Math.min(sh.sy,sh.ty)-72, sh.x, sh.y); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle='#ff7a59'; ctx.font='bold 18px monospace'; ctx.textAlign='center';
-    ctx.fillText('✸', sh.x, sh.y+6);
+    if (sh.main){ // impact target marker from spawn, even during stagger
+      const pulse = settings.reduced ? 0 : Math.sin(G.t*10)*2;
+      ctx.strokeStyle='#ff7a59'; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.moveTo(sh.tx-13-pulse, sh.ty-16); ctx.lineTo(sh.tx, sh.ty-4); ctx.lineTo(sh.tx+13+pulse, sh.ty-16); ctx.stroke();
+      ctx.fillStyle='#ff7a59'; ctx.font='bold 13px monospace'; ctx.textAlign='center';
+      ctx.fillText(`✸ -${Math.round(sh.dmg)}`, sh.tx, sh.ty-22);
+    }
+    if (sh.t < 0) continue;
+    if (sh.trail?.length>1){
+      ctx.strokeStyle = sh.main ? 'rgba(255,122,89,0.9)' : 'rgba(255,170,120,0.65)';
+      ctx.lineWidth = sh.main ? 3.5 : 2.5; ctx.beginPath();
+      sh.trail.forEach(([px,py],i)=> i?ctx.lineTo(px,py):ctx.moveTo(px,py));
+      ctx.stroke();
+    }
+    ctx.font=`bold ${sh.main?26:20}px monospace`; ctx.textAlign='center';
+    ctx.lineWidth=4; ctx.strokeStyle='#1a0d08';
+    ctx.strokeText('✸', sh.x, sh.y+8);
+    ctx.fillStyle='#ffb199'; ctx.fillText('✸', sh.x, sh.y+8);
   }
   // launcher + single summoning ring + passive glyph orbit (visual delta)
   const lx = G.launcherX*W, ly = launcherY();
@@ -3746,7 +4110,7 @@ function show(id){
 }
 function hideScreens(){ for (const s of SCREENS) $(s).classList.add('hidden'); }
 function updateHud(){
-  if (!G) return;
+  if (RESIM || !G) return;
   $('timer').textContent = fmtTime(G.t);
   $('phase').textContent = PHASES[G.phaseIdx].name;
   $('xpfill').style.width = clamp(G.xp/G.xpNext*100,0,100)+'%';
@@ -3900,7 +4264,7 @@ function cardHtml(offer){
 function openLevelup(){
   G.levelup = true;
   if (S.gcReroll) G.rerolls++;
-  $('levelup-title').textContent = `level ${G.level} — pick 1`;
+  if (!RESIM) $('levelup-title').textContent = `level ${G.level} — pick 1`;
   renderOffers(rollOffers(3 + (S.offerBonus||0)));
   show('screen-levelup');
 }
@@ -3910,12 +4274,15 @@ function renderOffers(offers){
     ? { ultimate:o.ultimate.id, trigger:o.ultimate.trigger }
     : { id:o.def.id, rarity:o.def.rarity, kind:o.def.kind,
         curses:(o.curses||[]).map(c=>c.id) }) });
+  if (RESIM) return; // offers rolled identically; no DOM in resim
   const box = $('cards'); box.innerHTML = '';
   for (const offer of offers){
     const btn = document.createElement('button');
     btn.className = 'card r-' + (offer.ultimate ? 'ultimate' : offer.def.rarity);
     btn.innerHTML = cardHtml(offer);
     btn.onclick = () => {
+      replayInput('pick', offer.ultimate ? { ultimate:offer.ultimate.id }
+        : { id:offer.def.id, curses:(offer.curses||[]).map(c=>c.id) });
       if (!offer.ultimate) declineOfferedUltimates();
       applyOffer(offer);
       G.levelup = false; hideScreens();
@@ -3927,8 +4294,13 @@ function renderOffers(offers){
   $('btn-reroll').disabled = G.rerolls<=0;
   $('btn-skip').textContent = S.noRepair ? 'skip (repair disabled by curse)' : 'skip → repair firewall +18%';
 }
-$('btn-reroll').onclick = () => { if (G.rerolls>0){ replayInput('reroll'); slog('reroll', { left:G.rerolls-1 }); G.rerolls--; if (S.diceReroll) G.pity += 1; declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0))); } };
-$('btn-skip').onclick = () => {
+function doReroll(){
+  if (G.rerolls<=0) return;
+  replayInput('reroll'); slog('reroll', { left:G.rerolls-1 });
+  G.rerolls--; if (S.diceReroll) G.pity += 1;
+  declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0)));
+}
+function doSkip(){
   replayInput('skip'); slog('skip', { sacrificeStacks:G.sacrificeStacks||0, loadedDice:!!S.loadedDice });
   declineOfferedUltimates();
   if (S.loadedDice){ // sacrifice a pick to load the next offers
@@ -3938,9 +4310,11 @@ $('btn-skip').onclick = () => {
     if (S.diceRepair) gainFw(G.fwMax*0.10);
   }
   if (!S.noRepair) gainFw(G.fwMax*0.18);
-  G.levelup = false; hideScreens();
+  G.levelup = false; if (!RESIM) hideScreens();
   if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
-};
+}
+$('btn-reroll').onclick = doReroll;
+$('btn-skip').onclick = doSkip;
 // daily seed run: same seed for everyone today (mulberry32 over date hash)
 function dailySeed(){
   const d = new Date();
@@ -3968,7 +4342,7 @@ const HINTS = [
 ];
 function startGame(resume){
   newRun(resume);
-  slog('run-start', { seed:RP.seed, build:BUILD, resumed:!!resume,
+  slog('run-start', { seed:RP.seed, seedTraits:seedTraits(RP.seed).labels, build:BUILD, resumed:!!resume,
     settings:Object.assign({}, settings), tuning:Object.assign({}, tuning) });
   hideScreens(); $('hud').classList.remove('hidden');
   $('btn-supernova').classList.add('hidden');
@@ -3996,6 +4370,11 @@ for (const pre of ['pause','end']){
 }
 $('btn-replay-export').onclick = downloadReplay;
 $('btn-replay-play').onclick = () => {
+  if (RV.mode==='resim'){
+    if (!RV.playing && (G?.ended || (G?.step||0)>=(RV.data.finalStep||0)-1))
+      resimSeekStep(0); // replay from top
+    RV.playing = !RV.playing; syncReplayControls(); return;
+  }
   const f = RP?.frames||[]; if (!f.length) return;
   if (!RV.playing && RV.t>=f[f.length-1].t-0.01) RV.t = f[0].t; // replay from top
   RV.playing = !RV.playing; syncReplayControls();
@@ -4004,16 +4383,21 @@ $('btn-replay-speed').onclick = () => {
   RV.speed = RV.speed>=4 ? 0.25 : RV.speed*2; syncReplayControls();
 };
 $('replay-scrub').addEventListener('input', e=>{
+  RV.playing = false;
+  if (RV.mode==='resim'){
+    resimSeekStep((RV.data.finalStep||0) * (Number(e.target.value)/1000));
+    return;
+  }
   const f = RP?.frames||[]; if (!f.length) return;
   RV.t = f[0].t + (f[f.length-1].t-f[0].t) * (Number(e.target.value)/1000);
-  RV.playing = false; syncReplayControls();
+  syncReplayControls();
 });
 $('btn-unpause').onclick = () => { G.paused=false; replayInput('resume'); slog('resume'); hideScreens(); };
 $('btn-quit').onclick = () => { saveRun(); G=null; $('hud').classList.add('hidden'); refreshStart(); show('screen-start'); };
 function pauseGame(){
   if (!G || G.ended || G.levelup) return;
   G.paused = true; replayInput('pause'); slog('pause'); replaySnapshot(); saveRun();
-  $('pause-stats').textContent = `${fmtTime(G.t)} · level ${G.level} · kills ${G.kills} · firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)}`;
+  $('pause-stats').textContent = `${fmtTime(G.t)} · level ${G.level} · kills ${G.kills} · firewall ${Math.ceil(G.fw)}/${Math.round(G.fwMax)} · armor ${Math.floor(G.armor)} · seed ${G.seed} (${seedTraits(G.seed).labels.join(', ')})`;
   renderPauseBuild();
   show('screen-pause');
 }
@@ -4183,6 +4567,63 @@ function pollKeys(dt){
   else G.launcherVX *= 0.8;
 }
 
+// ---------- seed select / share + replay import (oz round 21) ----------
+function refreshSeedUi(){
+  const raw = $('seed-input').value;
+  homeSeed = parseSeed(raw);
+  $('seed-traits').textContent = homeSeed==null
+    ? 'seeds shape spawns, offers, palette, glyphs, background, horde gait, peg bias, power-up flavor. share one: ?seed=word'
+    : `seed ${homeSeed}${raw.trim() && !/^\d+$/.test(raw.trim()) ? ` ("${raw.trim()}")` : ''} · traits: ${seedTraits(homeSeed).labels.join(', ')}`;
+}
+function seedShareUrl(){
+  const raw = $('seed-input').value.trim();
+  const seed = parseSeed(raw);
+  const base = location.origin + location.pathname;
+  return seed==null ? base : `${base}?seed=${encodeURIComponent(raw || seed)}`;
+}
+$('seed-input').addEventListener('input', refreshSeedUi);
+$('btn-seed-start').onclick = () => {
+  initAudio();
+  const seed = parseSeed($('seed-input').value);
+  if (seed==null){ banner('type a seed first — number or word'); return; }
+  pendingSeed = seed;
+  store.del('save');
+  startGame(null);
+  banner(`seed ${seed}: ${seedTraits(seed).labels.join(', ')}`);
+};
+$('btn-seed-share').onclick = async () => {
+  const url = seedShareUrl();
+  const seed = parseSeed($('seed-input').value);
+  const text = seed==null ? url : `sigsegv seed ${seed} (${seedTraits(seed).labels.join(', ')}): ${url}`;
+  try {
+    if (navigator.share){ await navigator.share({ title:'sigsegv seed', text, url }); return; }
+    throw new Error('no share');
+  } catch(e){
+    try { await navigator.clipboard.writeText(text); banner('seed link copied'); }
+    catch(e2){ banner(url); }
+  }
+};
+function wireReplayImport(btnId){
+  $(btnId).onclick = () => $('replay-file').click();
+}
+wireReplayImport('btn-import-replay');
+wireReplayImport('btn-replay-import');
+$('replay-file').addEventListener('change', async e=>{
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const obj = JSON.parse(await file.text());
+    importReplayData(obj, RV.open ? 'screen-replay' : 'screen-start');
+  } catch(err){ banner('could not parse replay file'); }
+});
+// ?seed= share link: prefill + traits preview on home
+(function(){
+  const q = new URLSearchParams(location.search).get('seed');
+  if (q){ $('seed-input').value = q; }
+  refreshSeedUi();
+})();
+
 // ---------- boot / loop ----------
 function refreshStart(){
   renderThemeSelects();
@@ -4197,17 +4638,31 @@ resize(); applySettings(); refreshStart(); show('screen-start');
 let last = performance.now(), stepAcc = 0;
 function frame(now){
   const dt = clamp((now-last)/1000, 0, 0.25); last = now;
-  if (RV.open && RV.playing && RP?.frames.length){
+  if (RV.open && RV.mode==='resim'){
+    if (RV.playing){
+      RV.acc = (RV.acc||0) + dt*RV.speed;
+      let n = Math.floor(RV.acc/STEP); RV.acc -= n*STEP;
+      n = Math.min(n, 240);
+      while (n-->0){ if (!resimStep()){ RV.playing=false; break; } }
+      RV.t = G?.t||0; syncReplayControls();
+    }
+  } else if (RV.open && RV.playing && RP?.frames.length){
     RV.t += dt*RV.speed;
     const t1 = RP.frames[RP.frames.length-1].t;
     if (RV.t>=t1){ RV.t=t1; RV.playing=false; }
     syncReplayControls();
   }
-  pollKeys(dt);
-  stepAcc += dt;
-  let steps = 0;
-  while (stepAcc >= STEP && steps < 15){ if (G) G.step=(G.step||0)+1; update(STEP); stepAcc -= STEP; steps++; }
-  if (steps>=15) stepAcc = 0; // tab was asleep; drop backlog, don't spiral
+  if (!(RV.open && RV.mode==='resim')){
+    stepAcc += dt;
+    let steps = 0;
+    while (stepAcc >= STEP && steps < 15){
+      pollKeys(STEP); // keyboard inside fixed step (resim determinism)
+      if (G) G.step=(G.step||0)+1;
+      recordLauncherSample();
+      update(STEP); stepAcc -= STEP; steps++;
+    }
+    if (steps>=15) stepAcc = 0; // tab was asleep; drop backlog, don't spiral
+  }
   replayCapture(); render();
   requestAnimationFrame(frame);
 }
@@ -4224,4 +4679,7 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   replay:()=>RP, replayExportData, replaySnapshot, replayCapture, openReplay, closeReplay, replayViewer:()=>RV, drawReplay,
   sessionLog:()=>SL, sessionLogData, sessionLogText, slog, downloadDebugBundle,
   visualCoverage:VISUAL_COVERAGE, pegPatternPoints, pegEventTick, rebuildStats, damageEnemy,
-  powerups:POWERUPS, powerActive, comboKill, pegZap, repulsionFieldTick };
+  powerups:POWERUPS, powerActive, comboKill, pegZap, repulsionFieldTick,
+  seedTraits, parseSeed, stateHash, snapshotState, restoreSnapshot,
+  openResim, importReplayData, resimSeekStep, resimStep, doReroll, doSkip,
+  recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV };

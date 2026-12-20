@@ -135,3 +135,8 @@ body[data-theme="thermal"] h1 { text-shadow:3px 0 0 rgba(255,92,57,.55), -3px 0 
 #replay-markers span.mk-level { color:var(--accent); }
 #replay-scrub { width:100%; }
 #replay-panel .row button { min-height:44px; padding:8px 12px; font-size:13px; }
+
+.seed-row { width:100%; max-width:440px; }
+.seed-row input { flex:1; min-width:140px; font:inherit; background:var(--panel2); color:var(--ink);
+  border:1px solid var(--line); border-radius:10px; padding:12px; min-height:48px; }
+#seed-traits { max-width:440px; line-height:1.5; }

@@ -46,6 +46,17 @@
     <p class="how">drag anywhere to steer the launcher. it auto-fires. orbs bounce off the horde — there are no pegs, the horde is the pegs. level up, pick 1 of 3, don't let them chew through the firewall.</p>
     <button id="btn-start" class="big">▶ start run</button>
     <button id="btn-daily">⚄ daily seed run</button>
+    <div class="row seed-row">
+      <input id="seed-input" type="text" inputmode="text" autocomplete="off"
+        placeholder="seed — number or word" aria-label="custom seed">
+      <button id="btn-seed-start">▶ seeded run</button>
+      <button id="btn-seed-share" aria-label="copy seed link">⧉ share seed</button>
+    </div>
+    <p id="seed-traits" class="dim small"></p>
+    <div class="row">
+      <button id="btn-import-replay">↺ import replay / bundle</button>
+      <input id="replay-file" type="file" accept="application/json,.json" class="hidden" aria-label="replay file">
+    </div>
     <button id="btn-resume" class="big hidden">↻ resume run</button>
     <div class="row">
       <button id="btn-codex">codex</button>
@@ -71,7 +82,7 @@
     <div id="pause-build"></div>
     <button id="btn-unpause" class="big">▶ resume</button>
     <div class="row">
-      <button id="btn-pause-replay">↺ replay last 30s</button>
+      <button id="btn-pause-replay">↺ replay (resim)</button>
       <button id="btn-pause-bundle">⇩ debug bundle</button>
       <button id="btn-pause-settings">accessibility</button>
       <button id="btn-quit">abandon run</button>
@@ -88,7 +99,7 @@
     <pre id="crashdump"></pre>
     <button id="btn-again" class="big">▶ run it again</button>
     <div class="row">
-      <button id="btn-end-replay">↺ replay last 30s</button>
+      <button id="btn-end-replay">↺ replay (resim)</button>
       <button id="btn-end-bundle">⇩ debug bundle</button>
       <button id="btn-end-codex">codex</button>
       <button id="btn-end-home">home</button>
@@ -109,9 +120,10 @@
         <button id="btn-replay-play">⏸ pause</button>
         <button id="btn-replay-speed">speed ×1</button>
         <button id="btn-replay-export">⇩ export json</button>
+        <button id="btn-replay-import">↺ import</button>
         <button id="btn-replay-close">← back</button>
       </div>
-      <p class="dim small" id="replay-note">ghost replay: 10hz snapshots, not re-simulation. ◆ pick · ▲ level · damage glyphs on the timeline.</p>
+      <p class="dim small" id="replay-note">resim: checkpoint + inputs through the real engine. ◆ pick · ▲ level · damage glyphs on the timeline.</p>
     </div>
   </section>
 
