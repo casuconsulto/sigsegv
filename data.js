@@ -569,15 +569,21 @@ const PASSIVES = [
       else s.cdMul*=0.92; } },
   { id:'repulsion', name:'repulsion field', kind:'passive', rarity:'uncommon', family:'storm',
     provides:['knockback'],
-    tags:{ element:'air', effect:'knockback', trigger:'on-hit' },
-    desc:'every orb knocks enemies back on hit.', visual:'spiral rings pulse from every hit',
-    levels:['all orbs knock back on hit','knockback +60%',
-      'knocked enemies are slowed','knockback +60%, orbs 10% faster',
-      'knockback splashes: neighbors get shoved too'],
-    beyond:'knockback +40%',
-    apply:(s,g,lvl)=>{ if(lvl===1)s.knockbackBonus+=70; else if(lvl===2)s.knockbackBonus*=1.6;
-      else if(lvl===3)s.knockbackSlow=true; else if(lvl===4){s.knockbackBonus*=1.6;s.orbSpeedMul*=1.10;}
-      else if(lvl===5)s.knockbackSplash=true; else s.knockbackBonus*=1.4; } },
+    tags:{ element:'air', effect:'knockback', trigger:'periodic' },
+    desc:'a true field around the launcher: everything inside its radius is pushed outward, continuously. orbs also knock back on hit.',
+    visual:'true-radius ring around launcher with outward chevrons; everything inside is pushed',
+    levels:['repulsion field (150px) pushes everything inside it; orbs knock back on hit',
+      'field wider (168px) and stronger, knockback +60%',
+      'field wider (180px); enemies inside it are slowed',
+      'field wider (198px) and stronger, knockback +60%, orbs 10% faster',
+      'field widest (220px); knockback splashes: neighbors get shoved too'],
+    beyond:'field stronger and slightly wider, knockback +40%',
+    apply:(s,g,lvl)=>{ if(lvl===1){s.knockbackBonus+=70;s.repulsionRadius=150;s.repulsionForce=70;}
+      else if(lvl===2){s.knockbackBonus*=1.6;s.repulsionRadius+=18;s.repulsionForce*=1.4;}
+      else if(lvl===3){s.knockbackSlow=true;s.repulsionRadius+=12;}
+      else if(lvl===4){s.knockbackBonus*=1.6;s.orbSpeedMul*=1.10;s.repulsionRadius+=18;s.repulsionForce*=1.4;}
+      else if(lvl===5){s.knockbackSplash=true;s.repulsionRadius+=22;s.repulsionForce*=1.2;}
+      else {s.knockbackBonus*=1.4;s.repulsionForce*=1.3;s.repulsionRadius=Math.min(240,s.repulsionRadius+6);} } },
   { id:'permafrost', name:'permafrost', kind:'passive', rarity:'rare', family:'rime',
     requires:{ effect:'chill', label:'chill source (e.g. frostbite orb)' },
     tags:{ element:'frost', effect:'chill', trigger:'on-hit' },

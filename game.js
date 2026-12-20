@@ -119,7 +119,8 @@ function baseStats(){
     pactRepair:0, prismSplash:false,
     noRepair:false, hordeSpeedMul:1, orbOffline:false, ducks:0, armorRegen:0,
     aimDeviationDeg:0, twinEvery:0, twinBonus:0, knockbackBonus:0, knockbackMul:1,
-    knockbackSlow:false, knockbackSplash:false, chainBonus:0, chainDmgMul:1, chainRangeMul:1,
+    knockbackSlow:false, knockbackSplash:false, repulsionRadius:0, repulsionForce:0,
+    chainBonus:0, chainDmgMul:1, chainRangeMul:1,
     chainRejump:false, skyBolt:false, chillVuln:0, chillTimeMul:1, freezeChance:0, shatter:false,
     seismic:0, seismicSlow:false, seismicChain:false,
     harvestEvery:0, harvestDmg:0, harvestRoot:false, harvestRepair:0,
@@ -382,7 +383,7 @@ function drawReplay(){
 // summaries. Bounded (cap + truncation counter), negligible perf (pushes
 // only). Export .json / .log / clipboard from pause + crashdump; the debug
 // bundle button packages this + the replay JSON together.
-const BUILD = 'sigsegv round 18 (peg lattice + visuals + combo/power-ups)';
+const BUILD = 'sigsegv round 19 (repulsion true field + peg chain zap)';
 let SL = null;
 function sessionLogReset(){
   SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
@@ -923,7 +924,7 @@ function killEnemy(en, element){
     addText(W/2, firewallY()+40, '木 harvest', elColor('wood'), true);
     burst(W/2, firewallY()+60, 'wood', 24, 190); // harvest nova ring (promised in card visual)
     for (const o of G.enemies){
-      if (o.dead || o.y > firewallY()+190) continue;
+      if (o.dead || Math.hypot(o.x-W/2, o.y-(firewallY()+60)) > 190+o.r) continue;
       damageEnemy(o, S.harvestDmg*effStats().dmgMul, 'wood');
       if (S.harvestRoot && !o.dead){ o.slow=Math.max(o.slow,2); o.slowPct=Math.max(o.slowPct,0.5); }
     }
@@ -1095,9 +1096,12 @@ function damageFirewall(amount, element, impactX, sourceGlyph, opts={}){
     }
     if (S.backfireArmor) gainArmor(S.backfireArmor);
   }
-  if (S.despKb && G.fw < G.fwMax*0.3)
-    for (const o of G.enemies) if (!o.dead && o.y < firewallY()+70)
-      o.kbVy = Math.max(o.kbVy||0, 80);
+  if (S.despKb && G.fw < G.fwMax*0.3){
+    let shoved = false;
+    for (const o of G.enemies) if (!o.dead && o.y < firewallY()+70){
+      o.kbVy = Math.max(o.kbVy||0, 80); shoved = true; }
+    if (shoved) attrText('despkb', G.fwImpactX||W/2, firewallY()+44, '🜂 desperation shove', elColor('fire'));
+  }
   if (settings.shake && !settings.reduced) G.shake = Math.min(7, G.shake+3);
   if (lost>=1) sfx('breach');
   if (G.fw<=0 && !G.ended){ G.fw=0; endRun(null); }
@@ -1573,8 +1577,9 @@ function attrText(key, x, y, str, color, force){ // visual-site: economy-attr
 // pegs are weather, not the board: a formation flies in occasionally,
 // hangs 20-30s scrambling the straight-down stream, flies out. telegraphed
 // ghost outline + diegetic dump line first. some pegs destructible (break
-// = xp), some solid. pegs charge on hit; at 3 charge a peg zaps nearby
-// enemies (lightning) — scramble that pays off if you lean in. frequency
+// = xp), some solid. pegs charge on hit; at 3 charge a peg chain-zaps
+// (lightning arcs peg->enemy->enemy, no field ring) — scramble that pays
+// off if you lean in. frequency
 // rises late; never during boss intro window or an ultimate sequence.
 const PEG_PATTERNS = ['staggered','diamond','ring','diagonal'];
 function pegPatternPoints(name){
@@ -1668,16 +1673,28 @@ function pegEventTick(dt){
   }
 }
 function pegZap(pg){
-  // charged peg discharges: lightning to enemies within 105px, attributed
-  const dmg = (16 + G.t/14) * effStats().dmgMul;
-  burstFx(pg.x, pg.y, 'lightning', 105);
-  addText(pg.x, pg.y-16, '⚡ peg zap', elColor('lightning'));
-  slog('peg-zap', { x:Math.round(pg.x), y:Math.round(pg.y) });
-  for (const en of G.enemies){
-    if (en.dead || Math.hypot(en.x-pg.x,en.y-pg.y)>105+en.r) continue;
-    G.particles.push({kind:'arc', x:pg.x, y:pg.y, tx:en.x, ty:en.y, life:0.3, max:0.3, element:'lightning'});
-    damageEnemy(en, dmg, 'lightning');
+  // charged peg discharges as CHAIN lightning (oz 2026-12-19: no field
+  // ring — too many fields on screen). peg -> nearest enemy within 150px
+  // -> chains to nearby enemies, 4 jumps total, damage falls off per jump.
+  const base = (16 + G.t/14) * effStats().dmgMul;
+  addText(pg.x, pg.y-16, '⚡ peg chain', elColor('lightning'));
+  let from = { x:pg.x, y:pg.y }, range = 150;
+  const hitSet = new Set(); let jumps = 0;
+  for (let jump=0; jump<4; jump++){
+    let best=null, bd=range;
+    for (const en of G.enemies){
+      if (en.dead || hitSet.has(en)) continue;
+      const dd = Math.hypot(en.x-from.x, en.y-from.y);
+      if (dd<bd){ bd=dd; best=en; }
+    }
+    if (!best) break;
+    hitSet.add(best); jumps++;
+    G.particles.push({kind:'arc', x:from.x, y:from.y, tx:best.x, ty:best.y,
+      life:0.38, max:0.38, element:'lightning'});
+    damageEnemy(best, base*Math.pow(0.72,jump), 'lightning');
+    from = best; range = 120;
   }
+  slog('peg-zap', { x:Math.round(pg.x), y:Math.round(pg.y), jumps });
 }
 function pegBallCollide(b){
   const ev = G.pegEvent;
@@ -1980,11 +1997,11 @@ function update(dt){
   // ward pulse / still roots / firewall regrowth (passive level twists)
   if (S.wardPulse){ G.wardTimer-=dt; if (G.wardTimer<=0){ G.wardTimer=6;
     burst(W/2, firewallY()+30, 'shield', 18, 110); // ward pulse
-    for (const en of G.enemies) if(!en.dead && en.y < firewallY()+110)
+    for (const en of G.enemies) if(!en.dead && Math.hypot(en.x-W/2, en.y-(firewallY()+30)) < 110+en.r)
       damageEnemy(en, S.wardPulse*e.dmgMul, 'shield'); } }
   if (S.stillRootsDps && G.stillTime>1){ G.rootsTimer-=dt; if (G.rootsTimer<=0){ G.rootsTimer=1;
     burstFx(W/2, firewallY()+65, 'wood', 130); // still-roots dps ring at true reach
-    for (const en of G.enemies) if(!en.dead && en.y < firewallY()+130)
+    for (const en of G.enemies) if(!en.dead && Math.hypot(en.x-W/2, en.y-(firewallY()+65)) < 130+en.r)
       damageEnemy(en, S.stillRootsDps*e.dmgMul, 'wood'); } }
   if (S.fwRegen) gainFw(S.fwRegen*dt);
   if (S.absolution) G.absolutionBudget = Math.min(S.absolutionRate*1.5,
@@ -2044,6 +2061,7 @@ function update(dt){
       }
     }
   }
+  repulsionFieldTick(dt);
   // ducks // visual-site: secret-duck (secret line): wander and peck; tier 4 = giant duck demolition
   const duckLvl = S.ducks||0;
   while (G.ducks.length < Math.min(duckLvl,3))
@@ -2460,6 +2478,30 @@ function update(dt){
 
 // searing area (oz 2026-12-18): every orb carries a fire aura; proximity
 // hurts, not just collision. pulse expands the ring periodically (lv3+).
+// repulsion field (oz 2026-12-19): a field affects EVERYTHING inside the
+// area it expands to, not just what a ball hits. continuous outward push
+// on every enemy within the true radius around the launcher; force falls
+// off with distance and respects mass (size, elite, boss). on-hit
+// knockback from the same passive still applies on top.
+function repulsionFieldTick(dt){
+  if (!S.repulsionRadius || !S.repulsionForce) return;
+  const cx = G.launcherX*W, cy = launcherY(), R = S.repulsionRadius;
+  for (const en of G.enemies){
+    if (en.dead) continue;
+    const dx = en.x-cx, dy = en.y-cy, d = Math.hypot(dx,dy);
+    if (d > R + en.r) continue;
+    const fall = Math.pow(clamp(1 - Math.max(0,d-en.r)/R, 0, 1), 1.5);
+    if (fall <= 0) continue;
+    const mass = clamp(en.r/16, 0.7, 2.6) * (en.elite?1.5:1) * (en.boss?1.8:1);
+    const push = S.repulsionForce * S.knockbackMul * fall / mass;
+    const ux = d>1 ? dx/d : 0, uy = d>1 ? dy/d : 1;
+    en.x += ux*push*dt;
+    en.y += uy*push*dt;
+    if (S.knockbackSlow){ en.slow = Math.max(en.slow, 0.4); en.slowPct = Math.max(en.slowPct, 0.3); }
+    if (push > 30)
+      attrText('repulsion-field', en.x, en.y-en.r-14, '🜁 repulsion field', elColor('air'));
+  }
+}
 function auraRadiusNow(){
   if (!S.searing) return 0;
   if (G.auraPulseT>0 && S.auraPulseMul>1){
@@ -2986,14 +3028,35 @@ function renderLauncherCues(lx, ly, pts){ // visual-site: launcher-cues
   if (staticLvl){ ctx.fillStyle=elColor('lightning'); ctx.font='bold 14px monospace';
     for (let i=0;i<2+staticLvl;i++){ const a=(settings.reduced?i*1.7:G.t*2.6+i*2.1);
       ctx.fillText('⚡', lx+Math.cos(a)*31, ly+Math.sin(a)*31+5); } }
-  // repulsion spiral around launcher (field identity; hits pulse air rings)
-  if (S.knockbackBonus>0){
-    ctx.strokeStyle=elColor('air'); ctx.lineWidth=2; ctx.globalAlpha=0.75;
-    ctx.beginPath();
-    for (let i=0;i<=40;i++){ const a=i/40*Math.PI*4+(settings.reduced?0:G.t*2), r=8+i*0.9;
-      const x=lx+Math.cos(a)*r, y=ly+Math.sin(a)*r*0.75;
-      i?ctx.lineTo(x,y):ctx.moveTo(x,y); }
-    ctx.stroke(); ctx.globalAlpha=1;
+  // repulsion field: ONE true-radius ring + outward chevrons + a single
+  // expanding echo ring (calm; oz: too many fields reads as noise).
+  // everything inside the ring is being pushed — ring is the contract.
+  if (S.repulsionRadius>0){
+    const R = S.repulsionRadius, ac = elColor('air');
+    ctx.globalAlpha = 0.05; ctx.fillStyle = ac;
+    ctx.beginPath(); ctx.arc(lx,ly,R,0,7); ctx.fill();
+    ctx.globalAlpha = 0.85; ctx.strokeStyle = ac; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(lx,ly,R,0,7); ctx.stroke();
+    if (!settings.reduced){ // expanding echo: shows the push direction
+      const ph = (G.t*0.45)%1;
+      ctx.globalAlpha = 0.35*(1-ph); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(lx,ly,R*(0.25+0.75*ph),0,7); ctx.stroke();
+    } else { ctx.globalAlpha = 0.4; ctx.setLineDash([8,7]); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(lx,ly,R*0.66,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.globalAlpha = 0.9; ctx.lineWidth = 2.5;
+    const nCh = 12, rot = settings.reduced ? 0 : G.t*0.25;
+    for (let i=0;i<nCh;i++){
+      const a = rot + i*Math.PI*2/nCh, ca = Math.cos(a), sa = Math.sin(a);
+      const tx = lx+ca*R, ty = ly+sa*R;
+      ctx.beginPath();
+      ctx.moveTo(tx-ca*11-sa*7, ty-sa*11+ca*7);
+      ctx.lineTo(tx, ty);
+      ctx.lineTo(tx-ca*11+sa*7, ty-sa*11-ca*7);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1; ctx.fillStyle = ac; ctx.font = 'bold 13px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('🜁 repulsion field', lx, ly+R+18);
   }
 }
 
@@ -3201,8 +3264,10 @@ function render(){
   for (const en of G.enemies){
     // affix effect cues at true radius (banner/warded) + shape cues
     if (en.affixes.some(a=>a.bannerAura)){
-      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2.5; ctx.setLineDash([9,7]);
+      ctx.globalAlpha=0.65;
+      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2; ctx.setLineDash([9,7]);
       ctx.beginPath(); ctx.arc(en.x,en.y,110,0,7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha=1;
       ctx.fillStyle='#ffd24d'; ctx.font='bold 16px monospace'; ctx.textAlign='center';
       ctx.fillText('⚑ speed aura', en.x, en.y-116);
     }
@@ -3320,11 +3385,11 @@ function render(){
     const fc = elColor('fire');
     for (const b of G.balls){
       ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7);
-      ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.95:0.68;
-      ctx.lineWidth = pulsing?3.5:2; ctx.setLineDash([7,5]); ctx.stroke(); ctx.setLineDash([]);
-      ctx.globalAlpha = pulsing?0.30:0.20; ctx.fillStyle = fc;
+      ctx.strokeStyle = fc; ctx.globalAlpha = pulsing?0.8:0.42;
+      ctx.lineWidth = pulsing?3:1.6; ctx.setLineDash([7,5]); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = pulsing?0.14:0.07; ctx.fillStyle = fc;
       ctx.beginPath(); ctx.arc(b.x, b.y, ar, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
-      const n = 6, rot = settings.reduced ? 0 : G.t*1.6;
+      const n = 4, rot = settings.reduced ? 0 : G.t*1.6;
       for (let i=0;i<n;i++){
         const a = rot + i*Math.PI*2/n;
         drawShape('triangle', b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar, pulsing?6:4.5, fc);
@@ -3340,15 +3405,17 @@ function render(){
     drawShape(ELEMENTS[el].shape, b.x, b.y, b.r, col, '#0a0e14');
     if (b.def.aoe?.mode==='aura'){ const ar=b.def.aoe.radius*(b.lvl>=2?1.3:1);
       const ac=elColor(b.def.aoe.element);
-      ctx.globalAlpha=0.22; ctx.fillStyle=ac;
+      ctx.globalAlpha=0.10; ctx.fillStyle=ac;
       ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.fill(); ctx.globalAlpha=1;
       ctx.strokeStyle=ac; ctx.lineWidth=2.5; ctx.setLineDash([7,5]);
       ctx.beginPath(); ctx.arc(b.x,b.y,ar,0,7); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle=ac; ctx.font='bold 14px monospace'; ctx.textAlign='center';
       for (let i=0;i<6;i++){ const a=i*Math.PI/3 + (settings.reduced?0:G.t*1.4);
         ctx.fillText(ELEMENTS[b.def.aoe.element].glyph, b.x+Math.cos(a)*ar, b.y+Math.sin(a)*ar+5); } }
-    if (b.def.magnet){ const mr=b.def.magnet*(b.lvl>=2?1.4:1);
-      ctx.strokeStyle=elColor('metal'); ctx.lineWidth=2.5; ctx.setLineDash([3,6]);
+    if (b.def.magnet || powerActive('magnet')){
+      const mr=Math.max(b.def.magnet?b.def.magnet*(b.lvl>=2?1.4:1):0, powerActive('magnet')?90:0);
+      ctx.globalAlpha=0.6;
+      ctx.strokeStyle=elColor('metal'); ctx.lineWidth=2; ctx.setLineDash([3,6]);
       ctx.beginPath(); ctx.arc(b.x,b.y,mr,0,7); ctx.stroke(); ctx.setLineDash([]);
       // drag lines to enemies actually being pulled (cap 8)
       ctx.lineWidth=2; ctx.setLineDash([4,4]); let drawn=0;
@@ -3357,7 +3424,7 @@ function render(){
         if (Math.hypot(en.x-b.x,en.y-b.y)>mr) continue;
         ctx.beginPath(); ctx.moveTo(b.x,b.y); ctx.lineTo(en.x,en.y); ctx.stroke(); drawn++;
       }
-      ctx.setLineDash([]);
+      ctx.setLineDash([]); ctx.globalAlpha=1;
       ctx.fillStyle=elColor('metal'); ctx.font='bold 13px monospace'; ctx.textAlign='center';
       ctx.fillText('金 magnet', b.x, b.y-mr-6); }
     if (b.def.id==='umbra'){ // curse-on-touch radius readable (aoe radius 0 in data)
@@ -3388,8 +3455,16 @@ function render(){
     else if (p.kind==='arc'){ ctx.strokeStyle=elColor(p.element||'lightning');
       ctx.lineWidth = G.picks.some(x=>x.id==='static') ? 4.5 : 3.5;
       ctx.globalAlpha=clamp(p.life/p.max,0,1);
+      // jagged chain-lightning arc, deterministic offsets from endpoints
+      const dx=p.tx-p.x, dy=p.ty-p.y, len=Math.hypot(dx,dy)||1;
+      const px=-dy/len, py=dx/len;
+      const seed = Math.sin(p.x*12.9898+p.y*78.233+p.tx*37.719+p.ty*11.135)*43758.5453;
       ctx.beginPath(); ctx.moveTo(p.x,p.y);
-      ctx.lineTo((p.x+p.tx)/2+rand(-9,9), (p.y+p.ty)/2+rand(-9,9)); ctx.lineTo(p.tx,p.ty);
+      for (let i=1;i<4;i++){
+        const k=i/4, off=((seed*(i+3))%1-0.5)*26*(1-Math.abs(k-0.5));
+        ctx.lineTo(p.x+dx*k+px*off, p.y+dy*k+py*off);
+      }
+      ctx.lineTo(p.tx,p.ty);
       ctx.stroke(); ctx.globalAlpha=1; }
     else { ctx.fillStyle=elColor(p.element); ctx.globalAlpha=p.life/p.max;
       ctx.fillRect(p.x-2,p.y-2,4,4); ctx.globalAlpha=1; }
@@ -3404,14 +3479,14 @@ function render(){
     const easeG = 1-(1-grow)*(1-grow);
     const rr = Math.max(3, f.r*easeG);
     const alpha = f.t<0.42 ? 1 : clamp(1-(f.t-0.42)/(f.dur-0.42), 0, 1);
-    ctx.globalAlpha = 0.20*alpha; ctx.fillStyle = fc;
+    ctx.globalAlpha = 0.11*alpha; ctx.fillStyle = fc;
     ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.fill();
-    ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 4.5;
+    ctx.globalAlpha = alpha; ctx.strokeStyle = fc; ctx.lineWidth = 3.5;
     ctx.beginPath(); ctx.arc(f.x,f.y,rr,0,7); ctx.stroke();
     ctx.strokeStyle = '#f4f8ff'; ctx.lineWidth = 2; ctx.setLineDash([9,7]);
     ctx.beginPath(); ctx.arc(f.x,f.y,Math.max(2,rr-7),0,7); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = fc; ctx.font='bold 17px monospace'; ctx.textAlign='center';
-    const ng = clamp(Math.round(f.r/16), 6, 12), rot = settings.reduced?0:f.t*2.2;
+    const ng = clamp(Math.round(f.r/22), 5, 8), rot = settings.reduced?0:f.t*2.2;
     for (let i=0;i<ng;i++){ const a=rot+i*Math.PI*2/ng;
       ctx.fillText(glyph, f.x+Math.cos(a)*rr, f.y+Math.sin(a)*rr+6); }
     ctx.font='bold 22px monospace'; ctx.fillText(glyph, f.x, f.y+8);
@@ -4002,4 +4077,4 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   replay:()=>RP, replayExportData, replaySnapshot, replayCapture, openReplay, closeReplay, replayViewer:()=>RV, drawReplay,
   sessionLog:()=>SL, sessionLogData, sessionLogText, slog, downloadDebugBundle,
   visualCoverage:VISUAL_COVERAGE, pegPatternPoints, pegEventTick, rebuildStats, damageEnemy,
-  powerups:POWERUPS, powerActive, comboKill };
+  powerups:POWERUPS, powerActive, comboKill, pegZap, repulsionFieldTick };
