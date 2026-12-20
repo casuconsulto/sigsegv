@@ -460,14 +460,30 @@ const PASSIVES = [
       else if(lvl===4)s.echoCount=2; else if(lvl===5){s.echoInterval=2.4;s.echoDmgMul*=1.5;}
       else if(lvl>5)s.echoInterval=Math.max(1.6,s.echoInterval-0.3); } },
   { id:'gc', name:'garbage collector', kind:'passive', rarity:'uncommon', family:null,
-    tags:{ element:'neutral', scaling:'xp', trigger:'on-kill' },
-    desc:'+25% xp. nothing is wasted.', visual:'xp motes stream from kills to the meter',
-    levels:['+25% xp','+20% xp, elite kills grant armor','xp overflow past a level-up becomes armor',
-      '+25% xp','+1 reroll at every level-up'],
+    tags:{ element:'neutral', scaling:'xp', trigger:'periodic' },
+    desc:'sweep line auto-collects 20% of xp orbs it passes. +25% xp. nothing is wasted.',
+    visual:'♻ sweep line crosses field collecting xp orbs, % label',
+    levels:['sweep collects 20% of xp orbs, +25% xp','sweep collects 40%, faster, elite kills grant armor',
+      'sweep collects 60%, xp overflow past a level-up becomes armor',
+      'sweep collects 80%, faster, swept xp worth more',
+      'sweep collects 100% — full automation, +1 reroll at every level-up'],
     beyond:'+20% xp',
-    apply:(s,g,lvl)=>{ if(lvl===1)s.xpMul*=1.25; else if(lvl===2){s.xpMul*=1.20;s.gcEliteArmor+=20;}
-      else if(lvl===3)s.gcOverflow=true; else if(lvl===4)s.xpMul*=1.25;
-      else if(lvl===5)s.gcReroll=true; else s.xpMul*=1.20; } },
+    apply:(s,g,lvl)=>{ const pct=[0,0.2,0.4,0.6,0.8,1][Math.min(5,lvl)];
+      s.gcSweepPct=Math.max(s.gcSweepPct,pct);
+      s.gcSweepPeriod=8.2-Math.min(5,lvl)*0.95; // lv1 7.25s -> lv5 3.45s
+      if(lvl===1)s.xpMul*=1.25; else if(lvl===2){s.xpMul*=1.20;s.gcEliteArmor+=20;}
+      else if(lvl===3)s.gcOverflow=true; else if(lvl===4){s.xpMul*=1.25;s.gcValueMul*=1.3;}
+      else if(lvl===5){s.gcReroll=true;s.gcValueMul*=1.3;} else s.xpMul*=1.20; } },
+  { id:'attractor', name:'attractor', kind:'passive', rarity:'rare', family:'terra',
+    tags:{ element:'metal', effect:'magnet', scaling:'xp' },
+    desc:'magnet radius 80px: xp orbs stream to your finger.',
+    visual:'faint dashed magnet ring at finger, xp orbs stream in',
+    levels:['magnet radius 80px','magnet radius 115px, collect radius +14',
+      'magnet radius 155px, orbs pulled faster','magnet radius 200px, collect radius +14',
+      'magnet radius 260px — the field comes to you'],
+    beyond:'magnet radius +30px',
+    apply:(s,g,lvl)=>{ s.magnetRadius=Math.max(s.magnetRadius,[0,80,115,155,200,260][Math.min(5,lvl)]+(lvl>5?(lvl-5)*30:0));
+      if(lvl===2||lvl===4)s.collectRadius+=14; } },
   { id:'bloodpact', name:'blood pact', kind:'passive', rarity:'rare', family:'venom',
     tags:{ element:'poison', scaling:'damage', trigger:'periodic' },
     desc:'+45% damage, -25% firewall max hp.', visual:'firewall line cracks and drips glyphs',

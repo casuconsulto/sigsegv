@@ -543,3 +543,11 @@ oz, from pachinko rpg observation: individual enemies can't overlap, so they for
 - **toggle**: tuning panel checkbox `enemy collision (prototype)`, **default on** so the prototype is felt immediately; off restores legacy overlap path verbatim (verified: scripted 45s seed run hash identical to pre-prototype code). mid-run flip is a step-indexed replay input; pre-prototype replay exports (no key) resim with collision off.
 - **determinism/perf**: no rng in solver, pair order deterministic, fixed-step only; resim hash stable across repeat runs. 320 packed enemies: 0.30ms/step headless main-realm node (vm-context harness reads ~5ms from cross-realm deopt, not representative). spawn cap stays 140 in game.
 - owed: oz phone verdict — wall feel, push chains, density/perf late, whether prototype becomes default grammar or stays toggle.
+
+## round 24 — xp orbs + magnet + gc sweep (2026-12-19, oz build-all)
+
+- **xp orbs**: kills drop physical xp orbs (diamond ✦, tier pips, elite/boss big orbs with dashed ring). drift + sway, expire ~12s with blink + shrinking expiry ring, uncollected xp lost. finger/touch sweep collects at generous radius (46px base), mouse hover too; fly-to-bar stream, xp lands on arrival. collecting extends combo decay +0.12s per orb.
+- **orb budget**: cap 60 on screen; overflow merges into nearest orb, value adds, tier pips (log2) + radius grow, age refreshed — hectic ceiling, value never lost.
+- **magnet**: new rare passive `attractor` (magnet radius 80→260px by level, collect radius up at lv2/4) + existing magnet power-up also pulls xp orbs (150px). faint dashed ring + 金 label at finger — honest area.
+- **garbage collector rework**: sweep line is real now — crosses field collecting 20/40/60/80/100% of xp orbs it passes (lv1–5), period 7.25s→3.45s, swept xp value multiplier at lv4/5, % label on line. existing xpMul/elite-armor/overflow/reroll beats kept.
+- **resim**: pointer position/active step-recorded in launcher stream (old samples without pointer still parse); xp orbs/flyers in checkpoint state.
