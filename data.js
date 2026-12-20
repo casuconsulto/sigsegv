@@ -1020,4 +1020,5 @@ const TUNING_DEFAULTS = {
   firewallHp: 120, xpRate: 1, rarityLuck: 0,
   gravity: 620, restitution: 0.45, // pachinko fall, low bounce (oz playtest 2026-12-18)
   barricadeKnockback: 155, barricadeStun: 0.26, // impact weight at the firewall (oz round 2)
+  enemyCollision: 1, // prototype (oz 2026-12-19): enemies take physical space, walls + push chains. default ON so oz feels it; tuning toggle off = old overlap behavior, same-seed A/B
 };

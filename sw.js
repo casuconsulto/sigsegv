@@ -4,7 +4,7 @@
 // navigations and code (html/js/css/manifest) are network-first so a new
 // deploy reaches cached/installed clients on the next load, with the cache
 // as offline fallback. icons are cache-first (they rarely change).
-const CACHE = 'sigsegv-v24-shrapnel-resim-seeds';
+const CACHE = 'sigsegv-v25-enemy-collision';
 const SHELL = ['./', 'index.html', 'style.css', 'data.js', 'game.js',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {

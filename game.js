@@ -451,6 +451,7 @@ function applyResimInput(inp){
     if (ult) startEnding(ult);
   } else if (inp.type==='pause'){ G.paused = true; }
   else if (inp.type==='resume'){ G.paused = false; }
+  else if (inp.type==='tuning' && inp.key in TUNING_DEFAULTS) tuning[inp.key] = inp.value;
 }
 function resimStep(){
   const d = RV.data; if (!d || !G) return false;
@@ -494,6 +495,9 @@ function openResim(data, from){
   for (const inp of data.inputs||[])
     if (inp.type==='launcher') RV.launcherByStep.set((inp.step||0)+1, [inp.step+1, inp.x, 0]);
   if (data.tuning) Object.assign(tuning, data.tuning);
+  // exports predating the collision prototype ran legacy overlap;
+  // absence of the key means off, whatever the current default is
+  if (!data.tuning || !('enemyCollision' in data.tuning)) tuning.enemyCollision = 0;
   if (data.field){ W = data.field.w; H = data.field.h; }
   RESIM = true;
   if (RV.checkpoints.length){
@@ -2811,15 +2815,22 @@ function update(dt){
         en.flash = Math.max(en.flash, 0.12);
       }
     } else en.y = targetY;
-    // separation so the pile reads as a pile
-    for (const o of G.enemies){
-      if (o===en||o.dead) continue;
-      const dx=en.x-o.x, dy=en.y-o.y, d=Math.hypot(dx,dy), min=en.r+o.r;
-      if (d>0 && d<min){ en.x += dx/d*(min-d)*0.3; en.y += dy/d*(min-d)*0.15; }
+    if (!tuning.enemyCollision){
+      // separation so the pile reads as a pile (legacy overlap behavior,
+      // kept verbatim: tuning toggle off reproduces pre-prototype hashes)
+      for (const o of G.enemies){
+        if (o===en||o.dead) continue;
+        const dx=en.x-o.x, dy=en.y-o.y, d=Math.hypot(dx,dy), min=en.r+o.r;
+        if (d>0 && d<min){ en.x += dx/d*(min-d)*0.3; en.y += dy/d*(min-d)*0.15; }
+      }
     }
     en.x = clamp(en.x, en.r, W-en.r);
     en.y = Math.max(en.y, firewallY() - en.r + 6);
   }
+  // enemy collision prototype (oz 2026-12-19): physical space, walls,
+  // push chains. runs after movement/impacts so knockback velocity set
+  // this step propagates into the pack behind.
+  if (tuning.enemyCollision) enemyCollisionStep();
   G.enemies = G.enemies.filter(en=>!en.dead);
   for (const p of G.particles){ p.life-=dt; if(p.kind==='spark'){ p.x+=p.vx*dt; p.y+=p.vy*dt; } }
   G.particles = G.particles.filter(p=>p.life>0);
@@ -2846,6 +2857,100 @@ function update(dt){
   G.saveTimer -= dt;
   if (G.saveTimer<=0){ G.saveTimer=5; saveRun(); }
   updateHud();
+}
+
+// ---------- enemy collision prototype (oz 2026-12-19) ----------
+// pachinko rpg horde can't overlap: they form walls, pushing one has
+// downstream effects on the ones behind. soft separation, not rigid
+// bodies: spatial-hash candidate pairs, 3 inverse-mass projection
+// iterations per fixed step, firewall + side walls as constraints.
+// knockback (kbVy, down-field) transfers through contact so a shove
+// propagates row to row; front row alone reaches the firewall and
+// chews, mass behind it can't stack onto the line. fully deterministic:
+// pair order is index order, no rng, fixed-step only. tuning toggle
+// enemyCollision (default on, prototype) off = legacy overlap path.
+function enemyMass(en){
+  return clamp((en.r/16)*(en.r/16), 0.35, 6) * (en.elite?1.8:1) * (en.boss?3:1);
+}
+function enemyCollisionStep(){
+  const list = G.enemies;
+  let n = 0, maxR = 0;
+  for (const en of list) if (!en.dead){ n++; if (en.r>maxR) maxR=en.r; }
+  if (n<2) return;
+  // spatial hash, single-cell insertion; neighbor range widens only
+  // when a boss-scale radius is on the field
+  const CELL = 64, grid = new Map();
+  for (let i=0;i<list.length;i++){
+    const en = list[i]; if (en.dead) continue;
+    const key = Math.floor(en.x/CELL)*4096 + Math.floor(en.y/CELL);
+    let cell = grid.get(key);
+    if (!cell){ cell = []; grid.set(key, cell); }
+    cell.push(i);
+  }
+  const pairs = [];
+  for (let i=0;i<list.length;i++){
+    const en = list[i]; if (en.dead) continue;
+    const range = Math.max(1, Math.ceil((en.r+maxR+6)/CELL));
+    const ccx = Math.floor(en.x/CELL), ccy = Math.floor(en.y/CELL);
+    for (let cx=ccx-range;cx<=ccx+range;cx++)
+      for (let cy=ccy-range;cy<=ccy+range;cy++){
+        const cell = grid.get(cx*4096+cy);
+        if (!cell) continue;
+        for (const j of cell){
+          if (j<=i) continue;
+          const o = list[j], min = en.r+o.r+6;
+          // candidate margin: pairs near contact join so push chains
+          // engage the moment a shove closes the gap
+          if (Math.abs(o.x-en.x)<min && Math.abs(o.y-en.y)<min) pairs.push(i,j);
+        }
+      }
+  }
+  if (!pairs.length) return;
+  const fy = firewallY();
+  const invMass = new Float64Array(list.length), mass = new Float64Array(list.length);
+  for (let i=0;i<list.length;i++){ if (list[i].dead) continue;
+    mass[i] = enemyMass(list[i]); invMass[i] = 1/mass[i]; }
+  for (let iter=0;iter<3;iter++){
+    let worst = 0;
+    for (let p=0;p<pairs.length;p+=2){
+      const a = list[pairs[p]], b = list[pairs[p+1]];
+      let dx = b.x-a.x, dy = b.y-a.y;
+      const min = a.r+b.r;
+      const d2 = dx*dx+dy*dy;
+      if (d2 >= min*min) continue;
+      let d = Math.sqrt(d2);
+      if (d<0.001){ // exact overlap: deterministic split direction
+        const ang = ((pairs[p]*31+pairs[p+1]*17)%360)*Math.PI/180;
+        dx = Math.cos(ang); dy = Math.sin(ang); d = 0.001;
+      }
+      const ux = dx/d, uy = dy/d, overlap = min-d;
+      if (overlap>worst) worst = overlap;
+      const ia = invMass[pairs[p]], ib = invMass[pairs[p+1]], tot = ia+ib;
+      // full positional correction, split by inverse mass: mites get
+      // shoved, brutes/elites/bosses barely yield
+      a.x -= ux*overlap*(ia/tot); a.y -= uy*overlap*(ia/tot);
+      b.x += ux*overlap*(ib/tot); b.y += uy*overlap*(ib/tot);
+      // knockback propagation: a body carrying kbVy into the one behind
+      // it hands over a mass-scaled share, so the shove chains rows
+      if (iter===0){
+        if ((a.kbVy||0)>20 && uy>0.25){
+          const share = a.kbVy*0.55*clamp(mass[pairs[p]]/mass[pairs[p+1]],0.3,2);
+          if (share>(b.kbVy||0)) b.kbVy = share;
+        }
+        if ((b.kbVy||0)>20 && uy<-0.25){
+          const share = b.kbVy*0.55*clamp(mass[pairs[p+1]]/mass[pairs[p]],0.3,2);
+          if (share>(a.kbVy||0)) a.kbVy = share;
+        }
+      }
+    }
+    for (const en of list){
+      if (en.dead) continue;
+      if (en.x<en.r) en.x=en.r; else if (en.x>W-en.r) en.x=W-en.r;
+      const minY = fy-en.r+6;
+      if (en.y<minY) en.y=minY; else if (en.y>H+90) en.y=H+90;
+    }
+    if (worst<0.02) break; // settled: skip remaining iterations
+  }
 }
 
 // searing area (oz 2026-12-18): every orb carries a fire aura; proximity
@@ -4507,11 +4612,16 @@ function renderTuning(){
     enemySpeed:'enemy speed ×', spawnRate:'spawn rate ×', firewallHp:'firewall hp (next run)',
     xpRate:'xp rate ×', rarityLuck:'bonus luck',
     gravity:'gravity px/s²', restitution:'bounce restitution',
-    barricadeKnockback:'barricade knockback px/s', barricadeStun:'barricade stun s' };
+    barricadeKnockback:'barricade knockback px/s', barricadeStun:'barricade stun s',
+    enemyCollision:'enemy collision (prototype) — walls + push chains' };
   const ranges = { firewallHp:[60,300,10], rarityLuck:[0,20,1],
     gravity:[100,1200,10], restitution:[0.05,1,0.05],
     barricadeKnockback:[0,400,5], barricadeStun:[0,1,0.02] };
   $('tuning-body').innerHTML = Object.keys(TUNING_DEFAULTS).map(k=>{
+    if (k==='enemyCollision') return `
+    <label>${labels[k]} <span class="tval" id="tv-${k}">${tuning[k]?'on':'off'}</span>
+      <input type="checkbox" id="t-${k}" ${tuning[k]?'checked':''}>
+    </label>`;
     const [min,max,step] = ranges[k] || [0.3,2.5,0.05];
     return `
     <label>${labels[k]} <span class="tval" id="tv-${k}">${tuning[k]}</span>
@@ -4519,7 +4629,13 @@ function renderTuning(){
         value="${tuning[k]}">
     </label>`; }).join('');
   for (const k of Object.keys(TUNING_DEFAULTS))
-    $('t-'+k).oninput = e=>{ tuning[k]=+e.target.value; $('tv-'+k).textContent=tuning[k]; store.set('tuning',tuning); };
+    $('t-'+k).oninput = e=>{
+      tuning[k] = k==='enemyCollision' ? (e.target.checked?1:0) : +e.target.value;
+      $('tv-'+k).textContent = k==='enemyCollision' ? (tuning[k]?'on':'off') : tuning[k];
+      store.set('tuning',tuning);
+      // mid-run toggle is a replay input, so resim follows the A/B flip
+      if (k==='enemyCollision') replayInput('tuning', { key:k, value:tuning[k] });
+    };
 }
 $('btn-tuning-copy').onclick = async () => {
   const text = 'sigsegv tuning: ' + JSON.stringify(tuning);
@@ -4682,4 +4798,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   powerups:POWERUPS, powerActive, comboKill, pegZap, repulsionFieldTick,
   seedTraits, parseSeed, stateHash, snapshotState, restoreSnapshot,
   openResim, importReplayData, resimSeekStep, resimStep, doReroll, doSkip,
-  recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV };
+  recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV,
+  enemyCollisionStep, enemyMass, tuning:()=>tuning };
