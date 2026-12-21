@@ -45,7 +45,7 @@ function settle(maxSteps=60*90){
   const G=T.state(); let n=0;
   while(n++<maxSteps){
     if(G.pool.phase!=='play' || G.levelup || G.ended) break;
-    const calm=[...G.pool.balls,...G.enemies].every(o=>o.vx===0&&o.vy===0);
+    const calm=[...G.pool.balls,...G.pool.rackBalls,...G.enemies].every(o=>o.vx===0&&o.vy===0);
     if(calm && n>5) break;
     T.update(1/60);
   }
@@ -57,15 +57,16 @@ function settle(maxSteps=60*90){
   T.startPool(12345);
   const G=T.state(), P=G.pool;
   ok(G.mode==='pool' && P.rack===1 && P.phase==='play','pool starts rack 1 in continuous play');
-  ok(P.lives===3 && P.movesLeft===P.movesMax && P.movesMax===6,'move budget + lives, no firewall',`${P.movesLeft}/${P.movesMax}`);
-  ok(G.enemies.length===3,'rack 1 starts small: 2 rows = 3 horde balls',G.enemies.length);
-  ok(P.deck.join(',')==='pebble,ember' && P.currency===24,'starting deck + currency');
+  ok(P.lives===3 && P.movesLeft===P.movesMax && P.movesMax===7,'move budget + lives, no firewall',`${P.movesLeft}/${P.movesMax}`);
+  ok(P.rackBalls.length===3 && G.enemies.length===2 && G.enemies.every(e=>e.barricade),'rack 1: 3 effect balls + 2 horde barricades',`${P.rackBalls.length}/${G.enemies.length}`);
+  ok(P.scoreTarget===T.poolScoreTarget(1,3) && P.rackScore<P.scoreTarget,'score target is the objective',`${P.rackScore}/${P.scoreTarget}`);
+  ok(P.deck.join(',')==='pebble,ember,seed' && P.currency===24,'starting rack balls + currency');
   const aim=T.poolAimLine();
   ok(!!aim && aim.t>0,'generous aim line computed');
   drawn.length=0; T.render();
   const texts=drawn.map(d=>d.text);
   ok(texts.includes('×2')&&texts.includes('×3'),'pocket multipliers rendered ×2/×3');
-  ok(texts.some(t=>t.includes('moves')&&t.includes('lives')),'moves/lives rail labeled, no firewall');
+  ok(texts.some(t=>t.includes('score')&&t.includes('moves')&&t.includes('lives')),'score/moves/lives rail labeled, no firewall');
   ok(!texts.some(t=>t.includes('firewall')),'no firewall text in pool render');
 }
 
@@ -124,15 +125,19 @@ function settle(maxSteps=60*90){
   const ball={def:T.findDef('pebble'),x:pk.x,y:pk.y,vx:0,vy:0,r:9,pocketed:false,dead:false};
   const cur=P.currency, esc=P.escrow;
   T.poolPocketCheck(ball,true);
-  ok(ball.pocketed && P.escrow>esc && P.currency===cur,'cue ball pocket pays escrow');
+  ok(ball.pocketed && P.escrow===esc && P.currency===cur,'cue scratch pays nothing (no farm)');
+  const rb=P.rackBalls[0], score0=P.rackScore;
+  rb.x=pk.x; rb.y=pk.y; rb.vx=0; rb.vy=0; T.poolPocketCheck(rb,true);
+  ok(rb.pocketed && P.rackScore>score0 && P.escrow>esc,'pocketing effect ball scores + escrow currency');
 }
 
 // rack clear -> shop -> buy ball -> next rack escalates; boss rack 5
 {
   T.startPool(4242);
   const G=T.state(), P=G.pool;
-  for(const en of [...G.enemies]) T.poolDefeatEnemy(en,'damage',null);
-  G.enemies=[];
+  for(const rb of [...P.rackBalls]){ const pk=T.poolPocketPos({fx:1,fy:0.5,mult:3,id:'mr',label:'×3'});
+    rb.x=pk.x;rb.y=pk.y;rb.vx=0;rb.vy=0;T.poolPocketCheck(rb,true); }
+  P.rackScore=Math.max(P.rackScore,P.scoreTarget);
   for(let i=0;i<90 && P.phase==='play' && !G.levelup;i++) T.update(1/60);
   // levelup snack may interpose; resolve it via skip path state
   if(G.levelup){ G.pendingLevelups=0; G.levelup=false; T.poolOpenShop(); }
@@ -141,14 +146,14 @@ function settle(maxSteps=60*90){
   P.currency=999;
   const deckBefore=P.deck.length, ownedBefore=G.orbsOwned[orbItem.id]||0;
   ok(T.poolBuy(orbItem)===true,'buy ball from shop');
-  ok((G.orbsOwned[orbItem.id]||0)===ownedBefore+1,'bought ball levels/adds to deck');
-  ok(ownedBefore>0 || P.deck.length===deckBefore+1,'new ball joins rack/deck order');
+  ok((G.orbsOwned[orbItem.id]||0)===Math.max(1,ownedBefore),'bought ball unlocks type or adds copy');
+  ok(P.deck.length===deckBefore+1,'bought ball joins rack (copy if already unlocked)');
   const buff=P.shop.find(i=>i.kind==='buff');
   ok(T.poolBuy(buff)===true && P.buffs[buff.id],'buy next-rack power-up');
   P.shop=null; T.poolNextRack();
-  ok(P.rack===2 && G.enemies.length===6,'next rack grows: 3 rows = 6 horde',G.enemies.length);
+  ok(P.rack===2 && P.rackBalls.length===P.deck.length && G.enemies.length===3,'next rack: deck balls racked, barricades grow',`${P.rackBalls.length}/${G.enemies.length}`);
   P.rack=4; T.poolNextRack();
-  ok(P.rack===5 && G.enemies.some(e=>e.boss),'rack 5 is a boss rack');
+  ok(P.rack===5 && G.enemies.some(e=>e.boss&&e.barricade),'rack 5 boss is a barricade, not objective');
 }
 
 // cocktail fusion halves each level separately, both effects kept
@@ -185,8 +190,8 @@ function settle(maxSteps=60*90){
   G.xp=999; // force via gain path
   // poolGainXp is internal; defeat enemies to gain xp instead
   T.startPool(8080);
-  const G2=T.state(); G2.pool.rack=3; T.poolNextRack(); // rack 4 = 15 foes
-  for(const en of [...G2.enemies].slice(0,8)) T.poolDefeatEnemy(en,'damage',null);
+  const G2=T.state(); G2.pool.deck=Array(10).fill('seed'); G2.orbsOwned.seed=1; G2.pool.rack=3; T.poolNextRack();
+  for(const rb of [...G2.pool.rackBalls]) T.poolPocketRackBall(rb,T.poolPocketPos({fx:0,fy:0,mult:2,id:'tl',label:'×2'}));
   ok(G2.level>1||G2.pendingLevelups>0,'kills/pockets grant xp toward snack level-ups',
     `lv${G2.level} pending${G2.pendingLevelups}`);
 }
@@ -289,11 +294,11 @@ function settle(maxSteps=60*90){
   ok(T.poolStrike()===false,'no strike with zero moves left');
   settle();
   for(let i=0;i<30 && P.fails===0;i++) T.update(1/60);
-  ok(P.fails===1 && P.lives===2 && P.rack===1 && G.enemies.length===3 && P.movesLeft===P.movesMax,
+  ok(P.fails===1 && P.lives===2 && P.rack===1 && P.rackBalls.length===3 && P.movesLeft===P.movesMax,
     'out of moves: life lost, rack retries with moves refilled',
-    `fails${P.fails} lives${P.lives} foes${G.enemies.length} moves${P.movesLeft}/${P.movesMax}`);
+    `fails${P.fails} lives${P.lives} rack${P.rackBalls.length} moves${P.movesLeft}/${P.movesMax}`);
   P.lives=1; P.movesLeft=0;
-  for(const b of P.balls){b.vx=0;b.vy=0;} for(const e of G.enemies){e.vx=0;e.vy=0;}
+  for(const b of [...P.balls,...P.rackBalls]){b.vx=0;b.vy=0;} for(const e of G.enemies){e.vx=0;e.vy=0;}
   T.update(1/60);
   ok(G.ended===true && P.phase==='over','last life lost ends the pool run');
 }
@@ -366,11 +371,11 @@ function settle(maxSteps=60*90){
   const counts=[];
   for(const rack of [1,2,3,4,6,7,8]){ T.startPool(1000+rack); const P=T.state().pool;
     P.rack=rack-1; T.poolNextRack(); counts.push(T.state().enemies.length); }
-  ok(counts.join(',')==='3,6,10,15,21,28,28','rack grows 3->6->10->15->(boss)->21->28 cap',counts.join(','));
+  ok(counts.join(',')==='2,3,4,5,7,8,8','barricades grow 2->3->4->5->(boss)->7->8 cap',counts.join(','));
   T.startPool(424242);
   ok(T.state().pool.pegs.length>0,'pachinko peg obstacles kept on trial');
-  ok(T.poolMovesForRack(1,3)===6 && T.poolMovesForRack(3,10)===12 &&
-     T.poolMovesForRack(6,21)===21,'move budget sized to growing rack');
+  ok(T.poolMovesForRack(1,3)===7 && T.poolMovesForRack(3,6)===9 &&
+     T.poolMovesForRack(6,12)===14,'move budget sized to rack balls');
 }
 {
   // touch diagram: at finger, power arc state, red X in cancel zone
@@ -392,8 +397,8 @@ function settle(maxSteps=60*90){
   // preview: path to hit + cue deflection + target path; head-on dead stop
   T.startPool(70707);
   const G=T.state(), P=G.pool, cue=T.poolCuePos();
-  const en=G.enemies[0];
-  G.enemies=[en]; P.pegs=[];
+  const en=P.rackBalls[0];
+  P.rackBalls=[en]; G.enemies=[]; P.pegs=[];
   en.x=cue.x+14; en.y=cue.y-180; en.vx=0; en.vy=0; // offset cut shot
   P.aim=-Math.PI/2;
   let aim=T.poolAimLine();
@@ -408,7 +413,7 @@ function settle(maxSteps=60*90){
   ok(aim.deflection.kind==='dead-stop' && aim.deflection.len===0,
     'head-on preview honestly shows cue dead stop');
   // rail first hit reflects
-  G.enemies=[]; P.aim=Math.PI; // straight left into rail
+  P.rackBalls=[]; G.enemies=[]; P.aim=Math.PI; // straight left into rail
   aim=T.poolAimLine();
   ok(aim.railAxis==='x' && aim.deflection.dx>0.9,'rail preview shows reflected bounce path');
   // peg first hit reflects
@@ -424,17 +429,21 @@ function settle(maxSteps=60*90){
     T.startPool(seed);
     const G=T.state(), P=G.pool;
     let guard=0;
-    while(P.phase==='play' && G.enemies.length && P.movesLeft>0 && guard++<8){
-      const cue=T.poolCuePos(), en=G.enemies[0];
-      P.aim=Math.atan2(en.y-cue.y,en.x-cue.x); P.power=0.8;
+    while(P.phase==='play' && P.rackScore<P.scoreTarget && P.movesLeft>0 && guard++<10){
+      const cue=T.poolCuePos(), en=P.rackBalls.find(b=>!b.dead); if(!en) break;
+      const pockets=[{fx:0,fy:0,mult:2,id:'tl'},{fx:1,fy:0,mult:2,id:'tr'},{fx:0,fy:.5,mult:3,id:'ml'},{fx:1,fy:.5,mult:3,id:'mr'},{fx:0,fy:1,mult:2,id:'bl'},{fx:1,fy:1,mult:2,id:'br'}].map(x=>T.poolPocketPos(x));
+      const pk=pockets.sort((a,b)=>Math.hypot(a.x-en.x,a.y-en.y)-Math.hypot(b.x-en.x,b.y-en.y))[0];
+      const pd=Math.hypot(pk.x-en.x,pk.y-en.y)||1;
+      const gx=en.x-(pk.x-en.x)/pd*(en.r+11), gy=en.y-(pk.y-en.y)/pd*(en.r+11);
+      P.aim=Math.atan2(gy-cue.y,gx-cue.x); P.power=0.75;
       if(!T.poolStrike()) break;
       settle();
       if(G.levelup){ G.pendingLevelups=0; G.levelup=false; }
     }
     shots.push(P.rackShots);
-    if(!G.enemies.length || P.phase==='shop') clears++;
+    if(P.rackScore>=P.scoreTarget || P.phase==='shop') clears++;
   }
-  ok(clears>=4,'auto-aim clears small rack 1 within move budget (5 seeds)',`clears${clears} shots${shots.join(',')}`);
+  ok(clears>=3,'auto-aim hits rack 1 score target within moves (5 seeds)',`clears${clears} shots${shots.join(',')}`);
 }
 
 // round 37: escrow until clear (no fail farm) + combo pay cap
@@ -454,8 +463,9 @@ function settle(maxSteps=60*90){
   // clear banks escrow + bonus
   T.startPool(60638);
   const G2=T.state(), P2=G2.pool;
-  for(const e of [...G2.enemies]) T.poolDefeatEnemy(e,'damage',null);
-  const esc=P2.escrow; G2.enemies=[]; G2.pendingLevelups=0;
+  for(const rb of [...P2.rackBalls]) T.poolPocketRackBall(rb,T.poolPocketPos({fx:1,fy:0.5,mult:3,id:'mr',label:'×3'}));
+  P2.rackScore=Math.max(P2.rackScore,P2.scoreTarget);
+  const esc=P2.escrow; G2.pendingLevelups=0;
   for(let i=0;i<90 && P2.phase==='play';i++) T.update(1/60);
   ok(P2.phase==='shop' && P2.escrow===0 && P2.currency>=24+esc && P2.earned>=esc,
     'rack clear banks escrow + clear bonus',`esc=${esc} cur=${P2.currency} earned=${P2.earned}`);
@@ -471,6 +481,63 @@ function settle(maxSteps=60*90){
   T.startPool(60640); const P2=T.state().pool;
   let m2=0; for(let i=0;i<3;i++) m2=T.poolComboBump(0,0,'test');
   ok(m2===1.5,'small combo still pays +25%/step under cap',m2);
+}
+// round 38 redesign: pocket effect balls, barricades, fading preview
+{
+  T.startPool(38038);
+  const G=T.state(),P=G.pool;
+  ok(T.poolIsAiming()===false,'no reticle/preview before aiming');
+  drawn.length=0;T.render();
+  ok(!drawn.some(d=>/pts|barricade ¤/.test(d.text)),'preview labels absent when not aiming');
+  T.poolCueDragStart(210,600);T.poolCueDragMove(210,760);
+  ok(T.poolIsAiming()===true,'preview only while actively aiming');
+  const aim=T.poolAimLine();
+  ok(aim.previewLength===560 && aim.t<=560,'preview fixed longer length budget',aim.t);
+  ok(T.poolPreviewAlpha(0)>0.9 && T.poolPreviewAlpha(280)<0.55 && T.poolPreviewAlpha(560)<=0.05,
+    'preview fades/decays toward end');
+  ok(T.poolCueDragEnd()==='fire' && T.poolIsAiming()===false,'reticle gone after fire');
+  settle();
+}
+{
+  T.startPool(38039);
+  const G=T.state(),P=G.pool;
+  const types=T.sessionLog().entries.filter(e=>e.type==='pool-trigger'&&e.trigger==='spawn');
+  ok(types.length>=3,'rack balls fire on-spawn triggers',types.length);
+  const rb=P.rackBalls[1],score0=P.rackScore;rb.triggerCd=0;
+  T.poolTriggerRackBall(rb,'hit',null);
+  ok(P.rackScore>score0,'rack ball on-hit trigger scores');
+  const pk=T.poolPocketPos({fx:0,fy:.5,mult:3,id:'ml',label:'×3'});
+  const esc0=P.escrow,score1=P.rackScore;
+  T.poolPocketRackBall(rb,pk);
+  ok(rb.pocketed&&P.rackScore>score1&&P.escrow>esc0,'on-pocket trigger + score + escrow');
+  // barricades are not objective: removing all does not clear rack
+  G.enemies=[];P.rackScore=0;P.movesLeft=3;
+  for(const b of [...P.balls,...P.rackBalls]){b.vx=0;b.vy=0;}
+  T.update(1/60);
+  ok(P.phase==='play','clearing barricades alone does not clear rack');
+  P.rackScore=P.scoreTarget;
+  for(let i=0;i<70&&P.phase==='play'&&!G.levelup;i++)T.update(1/60);
+  if(G.levelup){G.levelup=false;G.pendingLevelups=0;T.poolOpenShop();}
+  ok(P.phase==='shop','score target clears rack to shop');
+}
+{
+  // shop buys another rack copy; void respawn + aegis move pocket triggers
+  T.startPool(38040);
+  const G=T.state(),P=G.pool;
+  T.poolOpenShop();P.currency=999;
+  const item=P.shop.find(i=>i.kind==='orb');const before=P.deck.length;
+  ok(T.poolBuy(item)&&P.deck.length===before+1&&P.deck[P.deck.length-1]===item.id,
+    'shop ball is placed in rack next rack');
+  T.startPool(38041);
+  const G2=T.state(),P2=G2.pool;
+  G2.orbsOwned={aegis:1,nullshard:1};P2.deck=['aegis','nullshard'];P2.rack=0;T.poolNextRack();
+  const moves0=P2.movesLeft;
+  T.poolPocketRackBall(P2.rackBalls[0],T.poolPocketPos({fx:0,fy:0,mult:2,id:'tl',label:'×2'}));
+  ok(P2.movesLeft===moves0+1,'aegis pocket trigger grants +1 move');
+  const before2=P2.rackBalls.length;
+  T.poolPocketRackBall(P2.rackBalls.find(b=>b.def.id==='nullshard'),
+    T.poolPocketPos({fx:1,fy:0,mult:2,id:'tr',label:'×2'}));
+  ok(P2.rackBalls.some(b=>b.def.id==='nullshard'&&!b.dead),'void ball respawns once after pocket');
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);

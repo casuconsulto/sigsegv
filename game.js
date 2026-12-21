@@ -776,7 +776,7 @@ function drawReplay(){
 // summaries. Bounded (cap + truncation counter), negligible perf (pushes
 // only). Export .json / .log / clipboard from pause + crashdump; the debug
 // bundle button packages this + the replay JSON together.
-const BUILD = 'sigsegv round 35 (pool continuous cue, no bottom bar, spin roadmap)';
+const BUILD = 'sigsegv round 38 (pool redesign: pocket effect balls, barricades, fading preview)';
 let SL = null;
 function sessionLogReset(){
   SL = { version:1, entries:[], truncated:0, lastSummary:-30, antiStallLogged:false };
@@ -4893,15 +4893,13 @@ function drawIdle(){
   ctx.fillText('∅', W/2, H/2);
 }
 
-// ---------- pool mode prototype (round 33, oz) ----------
-// Ultrapool is the FEEL reference only (aim lines, pocket magnetism,
-// rack placement, cocktail fusion halves) — structure is sigsegv's:
-// move economy, horde advances one step per shot, clear the rack to
-// reach the shop, pockets AND damage-kills pay currency, pocketing a
-// horde ball kills it, in-round xp level-ups are mostly passives
-// (snacks). no score target, no fixed round count, no surplus
-// conversion. endless escalating racks, boss rack every 5.
-// entry is a home button; pachinko players are never locked.
+// ---------- pool mode (round 38 redesign, oz) ----------
+// Ultrapool-inspired, not copied: the balls you unlock ARE the rack.
+// Pocket effect balls for score/currency and trigger on-spawn /
+// on-hit / on-pocket effects. Horde bodies are barricades/obstacles:
+// they block lanes and guard pockets, can be damaged or pocketed for
+// a bonus, but defeating them is not the goal. Clear = reach the
+// rack score target inside the move budget; escrow banks on clear.
 const POOL_POCKETS = [
   { id:'tl', fx:0, fy:0, mult:2, label:'×2' }, { id:'tr', fx:1, fy:0, mult:2, label:'×2' },
   { id:'ml', fx:0, fy:0.5, mult:3, label:'×3' }, { id:'mr', fx:1, fy:0.5, mult:3, label:'×3' },
@@ -4911,7 +4909,10 @@ const POOL_POCKETS = [
 // kept ~-10% speed (rebound, ~99% KE gone), a wall not a pool ball.
 // lighter foes: cue keeps ~36% head-on, foe launches at ~128% cue speed.
 const POOL_MASS = { ball:1, foe:0.5, elite:0.95, boss:2.4 };
-const POOL_COMBO_PAY_CAP = 2; // combo contributes at most 200% to pocket/kill pay
+const POOL_COMBO_PAY_CAP = 2; // combo contributes at most 200% to pocket pay
+const POOL_PREVIEW_LENGTH = 560; // fixed total preview budget (px), fades to end
+const POOL_RACK_CAP = 12;
+function poolPreviewAlpha(dist){ return clamp(0.95*(1-dist/POOL_PREVIEW_LENGTH),0.04,0.95); }
 // table feel (oz round 36): was floaty — exponential friction
 // (keep=0.42^dt) meant fast-then-creep, max strike 950px/s. now a
 // harder strike (max ~1320px/s) + pool-table friction: mostly
@@ -4937,11 +4938,11 @@ function poolRollFriction(body, dt){
   body.vx *= next/sp; body.vy *= next/sp;
 }
 const POOL_BUFFS = [
-  { id:'dmg', name:'hot chalk', glyph:'🜂', desc:'+45% shot damage for this rack', price:14 },
+  { id:'dmg', name:'hot chalk', glyph:'🜂', desc:'+45% pocket score for this rack', price:14 },
   { id:'magnet', name:'pocket magnet+', glyph:'◎', desc:'pockets pull much harder this rack', price:12 },
   { id:'bank', name:'bank chalk', glyph:'↩', desc:'bank shots score double this rack', price:10 },
   { id:'volley', name:'split cue', glyph:'⑂', desc:'+1 ball per volley this rack', price:18 },
-  { id:'greed', name:'greedy felt', glyph:'¤', desc:'+50% currency from pockets + kills this rack', price:16 },
+  { id:'greed', name:'greedy felt', glyph:'¤', desc:'+50% currency from pockets this rack', price:16 },
 ];
 function poolTable(){
   // round 35 (oz): no bottom bar — table runs to the bottom edge,
@@ -4955,21 +4956,21 @@ function poolPocketPos(p){
   return { x:t.left + p.fx*t.w, y:t.top + p.fy*t.h, r:23, mult:p.mult, id:p.id, label:p.label };
 }
 function poolAdjacency(){
-  // placement in the rack/deck matters: neighboring orbs in deck order
-  // synergize. same family +8% damage/score, same element +5%, a
-  // different-element neighbor +3% (diversity). shown on deck chips.
+  // rack order matters: neighboring rack balls synergize. same family
+  // +8%, same element +5%, different element +3% (diversity).
   const P = G.pool, deck = P.deck;
   let pairs = 0, mul = 1;
-  const per = {};
+  const per = {}, perIndex = deck.map(()=>1);
   for (let i=0;i<deck.length-1;i++){
     const a = findDef(deck[i]), b = findDef(deck[i+1]);
     if (!a || !b) continue;
     let m = 1;
     if (a.family && a.family===b.family) m += 0.08;
     if (a.tags.element===b.tags.element) m += 0.05; else m += 0.03;
-    if (m>1){ pairs++; mul *= m; per[deck[i]] = (per[deck[i]]||1)*m; per[deck[i+1]] = (per[deck[i+1]]||1)*m; }
+    if (m>1){ pairs++; mul *= m; perIndex[i]*=m; perIndex[i+1]*=Math.sqrt(m);
+      per[deck[i]] = Math.max(per[deck[i]]||1, perIndex[i]); }
   }
-  return { pairs, mul, per };
+  return { mul, pairs, per, perIndex };
 }
 function poolCurrencyMul(){ return (G.pool.buffs.greed ? 1.5 : 1) * poolAdjacency().mul; }
 function poolPay(amount, x, y, why){
@@ -5032,49 +5033,64 @@ function poolMakeEnemy(def, x, y, rack, opts={}){
     value:Math.max(2, Math.round((def.xp*3 + def.hp/9) * (1+(rack-1)*0.22) * (opts.elite?4:1))),
     affixes:[], burn:0, burnDps:0, venom:0, venomDps:0, slow:0, slowPct:0,
     curseStacks:0, armor:affinity==='shield'?Math.round(hp*0.25):0,
-    elite:!!opts.elite, boss:!!opts.boss, name:opts.name||null, flash:0,
+    elite:!!opts.elite, boss:!!opts.boss, barricade:true, name:opts.name||null, flash:0,
     seed:rng()*10, hitCd:{}, dead:false, rackRow:opts.row||0 };
 }
-function poolRackLayout(rack){
-  // triangular rack, apex toward the cue. placement matters: back rows
-  // are worth more and shield the front; same-affinity neighbors pay
-  // a chain bonus when pocketed/killed next to each other.
-  const t = poolTable(), bossRack = rack%5===0;
-  const enemies = [];
-  if (bossRack){
-    const bd = BOSSES[Math.min(BOSSES.length-1, Math.floor(rack/5)-1)] || BOSS;
-    const boss = poolMakeEnemy(ENEMIES[2], t.cx, t.top+t.h*0.30, rack,
-      { boss:true, elite:true, r:34, name:bd.name, affinity:bd.id==='kernelpanic'?'void':'shield' });
-    boss.def = bd; boss.hp = boss.maxHp = Math.round(260 * (1+(rack-5)*0.35));
-    boss.value = 90 + rack*8; boss.xp = 30; boss.dmg = bd.dmg;
-    enemies.push(boss);
-    const adds = 6 + Math.min(6, rack);
-    for (let i=0;i<adds;i++){
-      const a = i/adds*Math.PI*2;
-      enemies.push(poolMakeEnemy(poolEnemyDefForRack(rack),
-        t.cx+Math.cos(a)*Math.min(118,t.w*0.34), t.top+t.h*0.30+Math.sin(a)*86, rack, { row:1 }));
-    }
-    return enemies;
-  }
-  // rack grows progressively (oz round 36): rack1 2 rows/3 balls,
-  // rack2 3/6, rack3 4/10, rack4 5/15, (5 boss), rack6 6/21,
-  // rack7+ 7/28 cap — hp/elites carry escalation past the cap.
-  const rows = Math.min(7, 1 + rack - (rack>5?1:0)); // boss rack 5 doesn't eat a growth step
-  const spacing = Math.min(38, t.w/(rows+1));
-  const apexY = t.top + t.h*(rows>=7?0.16:0.24);
-  for (let row=0; row<rows; row++){
-    const n = row+1;
-    for (let i=0;i<n;i++){
-      const x = t.cx + (i-(n-1)/2)*spacing + rand(-2,2);
-      const y = apexY + row*spacing*0.88;
-      const elite = rack>=3 && rng() < 0.05 + rack*0.008;
-      const en = poolMakeEnemy(poolEnemyDefForRack(rack), x, y, rack, { row, elite });
-      en.value = Math.round(en.value * (1 + row*0.18)); // back rows pay more
-      enemies.push(en);
-    }
-  }
-  return enemies;
+function poolBallValue(def, lvl=1){
+  return Math.max(6, Math.round((8 + def.dmg*1.35 + (RARITY_PIPS[def.rarity]||1)*4)
+    * (1+(lvl-1)*0.35)));
 }
+function poolScoreTarget(rack, rackCount){
+  return Math.round((70 + rack*35 + rackCount*8) * (rack%5===0?1.35:1));
+}
+function poolRackBallLayout(rack){
+  // your unlocked balls, racked in deck order (adjacency is physical).
+  const P=G.pool, t=poolTable(), balls=[];
+  const rows=[]; let left=P.deck.length, row=0;
+  while(left>0){ const n=Math.min(row+1,left); rows.push(n); left-=n; row++; }
+  const spacing=Math.min(42,t.w/Math.max(3,rows.length+1));
+  const apexY=t.top+t.h*0.20;
+  let idx=0;
+  rows.forEach((n,r)=>{
+    for(let i=0;i<n;i++){
+      const id=P.deck[idx], def=findDef(id), lvl=G.orbsOwned[id]||1;
+      const mods=orbLevelMods(def,lvl,G.traits?.[id]);
+      balls.push({ isRackBall:true, deckIndex:idx, def, lvl, mods,
+        x:t.cx+(i-(n-1)/2)*spacing, y:apexY+r*spacing*0.88,
+        vx:0, vy:0, r:clamp(11+def.radius*0.45,13,18),
+        value:poolBallValue(def,lvl), hitsLeft:99, crit:false,
+        trail:[], hitCd:{}, wallBounces:0, splitDone:false,
+        dead:false, pocketed:false, respawned:false, triggerCd:0,
+        spawnX:t.cx+(i-(n-1)/2)*spacing, spawnY:apexY+r*spacing*0.88 });
+      idx++;
+    }
+  });
+  return balls;
+}
+function poolBarricadeLayout(rack){
+  // horde = barricades/obstacles, not the objective. They guard lanes
+  // and pockets; pocketing/damaging one is a bonus, never required.
+  const t=poolTable(), out=[], bossRack=rack%5===0;
+  if (bossRack){
+    const bd=BOSSES[Math.min(BOSSES.length-1,Math.floor(rack/5)-1)]||BOSS;
+    const boss=poolMakeEnemy(ENEMIES[2],t.cx,t.top+t.h*0.48,rack,
+      {boss:true,elite:true,r:34,name:bd.name,affinity:bd.id==='kernelpanic'?'void':'shield'});
+    boss.def=bd; boss.hp=boss.maxHp=Math.round(220*(1+(rack-5)*0.3));
+    boss.value=35+rack*3; boss.xp=12; out.push(boss);
+  }
+  const n=Math.min(8,1+rack+(bossRack?1:0));
+  const spots=[[0.16,0.42],[0.84,0.42],[0.28,0.66],[0.72,0.66],
+    [0.12,0.78],[0.88,0.78],[0.5,0.58],[0.38,0.34],[0.62,0.34]];
+  for(let i=0;i<n;i++){
+    const [fx,fy]=spots[(i+rack-1)%spots.length];
+    const en=poolMakeEnemy(poolEnemyDefForRack(rack),t.left+fx*t.w,t.top+fy*t.h,rack,
+      {row:i,elite:rack>=4&&i===0});
+    en.value=Math.max(3,Math.round(en.value*0.45)); en.xp=Math.max(1,Math.round(en.xp*0.5));
+    out.push(en);
+  }
+  return out;
+}
+function poolRackLayout(rack){ return poolBarricadeLayout(rack); } // legacy hook name
 function poolPegs(rack){
   // pachinko pegs as pool obstacles: TRIAL (oz round 36 — "kinda
   // neat, makes it a little harder, not sure how i feel yet").
@@ -5099,13 +5115,13 @@ function startPool(seed){
   }
   newRun(null);
   G.mode = 'pool';
-  G.orbsOwned = { pebble:1, ember:1 };
+  G.orbsOwned = { pebble:1, ember:1, seed:1 };
   G.picks = [];
   G.pool = {
     rack:0, currency:24, earned:0, escrow:0, rackStartFrac:0, score:0, rackScore:0, shots:0, rackShots:0,
-    deck:['pebble','ember'], selected:0, phase:'play', // play|shop|over (round 35: aim+rolling unified)
+    deck:['pebble','ember','seed'], rackBalls:[], pocketBonus:{}, scoreTarget:0, selected:0, phase:'play', // play|shop|over (round 35: aim+rolling unified)
     aim:-Math.PI/2, power:0.62, balls:[], pegs:[], buffs:{},
-    cue:null, cueDrag:null, // cue ball persists where it lands (oz); live cue is a ball in P.balls
+    cue:null, cueDrag:null, keyboardAiming:false, // cue ball persists where it lands (oz); live cue is a ball in P.balls
     lives:3, movesLeft:0, movesMax:0, moveBonusApplied:0, bonusMovesNext:0,
     fails:0, fracCurrency:0, clearTimer:null,
     combo:0, comboBest:0, pocketed:0, killed:0, shop:null,
@@ -5117,37 +5133,38 @@ function startPool(seed){
   hideScreens(); $('hud').classList.remove('hidden');
   $('pool-controls').classList.remove('hidden');
   poolNextRack();
-  banner('pool: clear the rack within your moves. pockets + kills pay ¤ into escrow — clear banks it.');
+  banner('pool: pocket your effect balls to hit the score target inside your moves. horde bodies are barricades.');
   updateHud();
 }
 function poolNextRack(){
   const P = G.pool;
-  P.rack++; P.rackScore = 0; P.rackShots = 0; P.balls = []; P.combo = 0;
+  P.rack++; P.rackScore = 0; P.rackShots = 0; P.balls = []; P.combo = 0; P.pocketBonus = {};
   P.escrow = 0; P.rackStartFrac = P.fracCurrency; // fresh attempt, empty escrow
-  P.cue = null; P.cueDrag = null; // fresh rack re-spots the cue ball
+  P.cue = null; P.cueDrag = null; P.keyboardAiming=false; // fresh rack re-spots cue
   P.clearTimer = null;
   P.phase = 'play'; P.shop = null; P.cocktailFirst = null;
-  G.enemies = poolRackLayout(P.rack);
+  G.enemies = poolBarricadeLayout(P.rack);
+  P.rackBalls = poolRackBallLayout(P.rack);
+  P.scoreTarget = poolScoreTarget(P.rack, P.rackBalls.length);
   P.pegs = poolPegs(P.rack);
-  // no firewall in pool (oz round 35): goal is defeat every foe within
-  // the rack's move budget. run out with foes left = lose a life, retry.
+  for (const b of P.rackBalls) poolTriggerRackBall(b,'spawn',null);
+  // goal (round 38): pocket effect balls to reach scoreTarget inside
+  // the move budget. barricades only interfere / pay bonuses.
   P.moveBonusApplied = poolMoveBonus();
-  P.movesMax = poolMovesForRack(P.rack, G.enemies.length) + P.bonusMovesNext;
+  P.movesMax = poolMovesForRack(P.rack, P.rackBalls.length) + P.bonusMovesNext;
   P.bonusMovesNext = 0;
   P.movesLeft = P.movesMax;
   poolMirrorFw();
   G.t = (P.rack-1)*75; // rarity/family grammar reads run depth
-  slog('pool-rack', { rack:P.rack, enemies:G.enemies.length,
+  slog('pool-rack', { rack:P.rack, rackBalls:P.rackBalls.length, barricades:G.enemies.length, scoreTarget:P.scoreTarget,
     boss:P.rack%5===0, currency:P.currency });
   replayEvent('pool-rack', { rack:P.rack });
   if (P.rack%5===0) banner(`boss rack ${P.rack}: ${G.enemies.find(e=>e.boss)?.name||'boss'}`);
-  else if (P.rack>1) banner(`rack ${P.rack}: ${P.movesMax} moves`);
+  else if (P.rack>1) banner(`rack ${P.rack}: score ${P.scoreTarget} in ${P.movesMax} moves`);
   poolSyncControls(); updateHud();
 }
-function poolMovesForRack(rack, foeCount){
-  // sized to the growing rack (round 36): 3 foes=6 moves, 6=9,
-  // 10=12, 15=16, 21=21, 28=27; boss racks +4.
-  return 3 + Math.ceil(foeCount*0.85) + (rack%5===0?4:0) + poolMoveBonus();
+function poolMovesForRack(rack, rackBallCount){
+  return 4 + Math.ceil(rackBallCount*0.8) + (rack%5===0?2:0) + poolMoveBonus();
 }
 function poolMoveBonus(){
   // modeTranslations (data.js): armor/block passives -> moves in pool;
@@ -5219,7 +5236,7 @@ function poolCueDragEnd(){
   const P = G?.pool, d = P?.cueDrag;
   if (!d) return null;
   P.cueDrag = null;
-  if (d.cancel){ poolSyncControls(); return 'cancel'; }
+  if (d.cancel){ poolSyncControls(); return 'cancel'; } // preview gone on cancel/fire
   return poolStrike() ? 'fire' : 'cancel';
 }
 function poolSelectedDef(){
@@ -5235,8 +5252,7 @@ function poolStrike(){
   // once the table calms with foes left.
   if (!P || P.phase!=='play' || G.levelup || G.paused || G.ended) return false;
   if (P.movesLeft<=0){ banner('out of moves — rack fails when the table calms'); return false; }
-  const def = poolSelectedDef(); if (!def) return false;
-  const lvl = G.orbsOwned[def.id]||1;
+  const def = findDef('pebble'); const lvl = 1; // plain cue ball; effect balls live in the rack
   const mods = orbLevelMods(def, lvl, G.traits?.[def.id]);
   let count = mods.count + (P.buffs.volley?1:0);
   // modeTranslations: echo/daemon periodic summons -> every Nth strike
@@ -5285,15 +5301,108 @@ function poolStrike(){
       vx:ix, vy:iy, r:7, hitsLeft:99, crit:false, trail:[], hitCd:{},
       wallBounces:0, splitDone:false, dead:false, pocketed:false });
   }
-  P.shots++; P.rackShots++; P.shotCombo = 0; P.movesLeft--; poolMirrorFw();
+  P.keyboardAiming=false; P.shots++; P.rackShots++; P.shotCombo = 0; P.movesLeft--; poolMirrorFw();
   poolStatusTick(); // burn/venom/slow tick per move spent
-  slog('pool-shot', { rack:P.rack, shot:P.rackShots, orb:def.id, lvl,
+  slog('pool-shot', { rack:P.rack, shot:P.rackShots, orb:'cue', lvl,
     aim:r3(P.aim), power:r3(P.power), count, movesLeft:P.movesLeft,
     cueMoving:Math.hypot(cue.vx-ix,cue.vy-iy)>9 });
-  replayInput('pool-shot', { orb:def.id, aim:r3(P.aim), power:r3(P.power) });
+  replayInput('pool-shot', { orb:'cue', aim:r3(P.aim), power:r3(P.power) });
   sfx('hit', def.tags.element);
   poolSyncControls(); updateHud();
   return true;
+}
+
+function poolNearestBarricade(x,y,maxD=220){
+  let best=null,bd=maxD;
+  for(const en of G.enemies){ if(en.dead)continue; const d=Math.hypot(en.x-x,en.y-y);
+    if(d<bd){bd=d;best=en;} }
+  return best;
+}
+function poolSpawnMiniRackBall(from, id){
+  const P=G.pool; if(P.rackBalls.filter(b=>!b.dead).length>=18) return null;
+  const def=findDef(id||from.def.id), lvl=1, mods=orbLevelMods(def,lvl,null);
+  const b={isRackBall:true,mini:true,deckIndex:-1,def,lvl,mods,
+    x:from.x+rand(-18,18),y:from.y+rand(-18,18),vx:rand(-70,70),vy:rand(-70,70),
+    r:11,value:Math.max(4,Math.round(poolBallValue(def,1)*0.55)),hitsLeft:99,crit:false,
+    trail:[],hitCd:{},wallBounces:0,splitDone:true,dead:false,pocketed:false,
+    respawned:true,triggerCd:0.4,spawnX:from.spawnX,spawnY:from.spawnY};
+  P.rackBalls.push(b); glyphPop(b.x,b.y,def.tags.element,'✦'); return b;
+}
+function poolTriggerRackBall(ball, trigger, pocket){
+  // ultrapool grammar in sigsegv terms: rack balls carry triggers.
+  // spawn = racked/summoned, hit = struck/contact, pocket = sunk.
+  if(!ball || ball.dead && trigger!=='pocket') return;
+  const P=G.pool, def=ball.def, el=def.tags.element;
+  const adj=poolAdjacency().perIndex[ball.deckIndex]||1;
+  const base=ball.value*adj;
+  slog('pool-trigger',{trigger,id:def.id,element:el,pocket:pocket?.id||null,rack:P.rack});
+  if(trigger==='spawn'){
+    if(el==='wood') poolGainXp(1);
+    else if(el==='holy'||el==='shield') poolScore(base*0.5,ball.x,ball.y-ball.r-10,'spawn ward');
+    else if(el==='metal') poolPayFrac(0.6,ball.x,ball.y-ball.r-10,'spawn mint');
+    else if(el==='void'){ const ids=POOL_POCKETS.map(x=>x.id); const id=choice(ids);
+      P.pocketBonus[id]=(P.pocketBonus[id]||0)+1;
+      addText(ball.x,ball.y-ball.r-12,`∅ pocket ${id} +1 mult`,elColor('void'),false,true); }
+    else if(el==='chaos'){ if(rng()<0.5) poolScore(base,ball.x,ball.y-ball.r-10,'chaos spawn');
+      else poolPayFrac(1,ball.x,ball.y-ball.r-10,'chaos spawn ¤'); }
+    else poolScore(base*0.3,ball.x,ball.y-ball.r-10,'spawn');
+    if(def.split) poolSpawnMiniRackBall(ball);
+    return;
+  }
+  if(trigger==='hit'){
+    if(ball.triggerCd>0) return; ball.triggerCd=0.45;
+    poolScore(2+base*0.12,ball.x,ball.y-ball.r-10,'on hit');
+    const en=poolNearestBarricade(ball.x,ball.y,240);
+    if(en) poolApplyBallEffects(ball,en,360);
+    if(def.armorPerHit) poolPayFrac(def.armorPerHit/3,ball.x,ball.y-ball.r-22,'aegis ¤');
+    if(def.vampirePct) poolPayFrac(base*def.vampirePct*0.08,ball.x,ball.y-ball.r-22,'vampire ¤');
+    if(el==='wood') poolGainXp(1);
+    if(el==='metal') poolPayFrac(0.35,ball.x,ball.y-ball.r-22,'metal ¤');
+    return;
+  }
+  if(trigger==='pocket'){
+    // pocket effect beyond score/currency (paid by caller)
+    if(def.explode){ burstFx(ball.x,ball.y,el,def.aoe?.radius||70);
+      for(const en of G.enemies) if(!en.dead&&Math.hypot(en.x-ball.x,en.y-ball.y)<(def.aoe?.radius||70))
+        poolDamageEnemy(en,def.explode*ball.mods.effectMul,el,ball); }
+    if(def.chain){ let from=ball; const hit=new Set();
+      for(let i=0;i<def.chain+(S.chainBonus||0);i++){ const en=poolNearestBarricade(from.x,from.y,190);
+        if(!en||hit.has(en))break; hit.add(en); arcFx(from.x,from.y,en.x,en.y,'lightning',0.4);
+        poolDamageEnemy(en,base*0.8,'lightning',ball); from=en; } }
+    if(def.split) for(let i=0;i<def.split;i++) poolSpawnMiniRackBall(ball);
+    if(el==='shield'||def.armorPerHit){ P.movesLeft++; poolMirrorFw();
+      addText(ball.x,ball.y-34,'⬡ +1 move',elColor('shield'),true,true); }
+    if(el==='wood') poolGainXp(2);
+    if(el==='holy') poolScore(base*0.8,ball.x,ball.y-34,'holy pocket');
+    if(el==='dark'){ const en=poolNearestBarricade(ball.x,ball.y,260);
+      if(en) applyCurse(en,3,ball.lvl); }
+    if(el==='void'||def.tags.behavior==='ghost'){
+      if(!ball.respawned){ ball.respawned=true;
+        const ghost={...ball,dead:false,pocketed:false,x:ball.spawnX,y:ball.spawnY,vx:0,vy:0,
+          value:Math.max(4,Math.round(ball.value*0.6)),trail:[],hitCd:{},triggerCd:0.5};
+        P.rackBalls.push(ghost); addText(ghost.x,ghost.y-24,'∅ respawn',elColor('void'),true,true); } }
+    if(el==='chaos'&&rng()<0.4) poolSpawnMiniRackBall(ball,choice(ORBS).id);
+  }
+}
+function poolPocketRackBall(ball,pocket){
+  if(ball.pocketed) return;
+  ball.pocketed=true; ball.dead=true;
+  const P=G.pool;
+  const comboMul=poolComboBump(pocket.x,pocket.y,'pocket');
+  const pocketMul=pocket.mult+(P.pocketBonus[pocket.id]||0);
+  const adj=poolAdjacency().perIndex[ball.deckIndex]||1;
+  const score=ball.value*1.35*pocketMul*comboMul*adj*(P.buffs.dmg?1.45:1);
+  poolScore(score,pocket.x,pocket.y-28,`pocket ${ball.def.name} ×${pocketMul}`);
+  poolPay(ball.value*0.45*pocketMul*comboMul*adj,pocket.x,pocket.y+30,'effect ball pocketed');
+  poolGainXp(Math.max(1,Math.round(ball.value/10)));
+  P.pocketed++;
+  burst(pocket.x,pocket.y,ball.def.tags.element,16);
+  glyphPop(pocket.x,pocket.y,ball.def.tags.element,'◎');
+  slog('pool-pocket-ball',{id:ball.def.id,pocket:pocket.id,pocketMul,combo:P.combo,
+    score:Math.round(score),rackScore:P.rackScore,target:P.scoreTarget});
+  replayEvent('pool-pocket-ball',{id:ball.def.id,pocket:pocket.id});
+  poolTriggerRackBall(ball,'pocket',pocket);
+  sfx('zeroday');
 }
 function poolComboBump(x, y, why){
   const P = G.pool;
@@ -5325,7 +5434,7 @@ function poolDefeatEnemy(en, route, pocket){
   // both routes pay currency (oz): pocketing a horde ball kills it and
   // pays pocket-multiplied; defeating by damage pays flat value.
   poolPay(en.value*pocketMul*comboMul*chainMul, en.x, en.y+en.r+14,
-    route==='pocket'?'pocketed':'defeated');
+    route==='pocket'?'barricade pocketed':'barricade broken');
   if (S.absolution) poolPayFrac(0.25, en.x, en.y+en.r+26, 'absolution ¤'); // repair/kill -> currency
   poolGainXp(en.xp);
   if (route==='pocket') P.pocketed++; else P.killed++;
@@ -5336,7 +5445,7 @@ function poolDefeatEnemy(en, route, pocket){
     boss:!!en.boss, elite:!!en.elite });
   replayEvent('pool-defeat', { route, def:en.def.id });
   sfx('kill');
-  if (en.boss) banner(`${en.name} ${route==='pocket'?'pocketed':'defeated'} — boss rack broken`);
+  if (en.boss) banner(`${en.name} barricade ${route==='pocket'?'pocketed':'broken'} — bonus only, target still rules`);
 }
 function poolDamageEnemy(en, amount, element, ball){
   if (en.dead || amount<=0) return 0;
@@ -5426,12 +5535,12 @@ function poolPocketCheck(body, isBall){
       body.vx += dx/d*pull*STEP; body.vy += dy/d*pull*STEP;
     }
     if (d < pk.r-3){
-      if (isBall){
+      if (body.isRackBall){
+        poolPocketRackBall(body, pk);
+      } else if (isBall){
         if (body.pocketed) return true;
         body.pocketed = true; body.dead = true;
-        const comboMul = poolComboBump(pk.x, pk.y, 'cue pocket');
-        poolScore(60*pk.mult*comboMul, pk.x, pk.y-28, `cue ${pk.label}`);
-        poolPay(6*pk.mult*comboMul, pk.x, pk.y+30, 'cue pocket');
+        // scratch: no score/currency farm, cue simply re-spots
         slog('pool-cue-pocket', { pocket:pk.id, mult:pk.mult, orb:body.def.id });
         if (body.isCue){ P.cue = null; // scratch: cue re-spots at head spot
           addText(pk.x, pk.y-52, 'scratch — cue re-spotted', '#ff7a59', true, true); }
@@ -5479,6 +5588,7 @@ function poolUpdate(dt){
   // substep fast balls (round 36 harder strike ~1320px/s = 22px/step
   // at 60hz would tunnel small foes/pegs): cap travel ~7px/substep.
   const maxSp = Math.max(0,...P.balls.map(b=>Math.hypot(b.vx,b.vy)),
+    ...P.rackBalls.map(b=>Math.hypot(b.vx,b.vy)),
     ...G.enemies.map(e=>Math.hypot(e.vx,e.vy)));
   const sub = clamp(Math.ceil(maxSp*dt/7),1,6), sdt = dt/sub;
   for (let stepI=0; stepI<sub; stepI++) poolPhysicsStep(sdt, t);
@@ -5502,10 +5612,11 @@ function poolPhysicsStep(dt, t){
   }
   const bodies = [];
   for (const b of P.balls) if (!b.dead){ b.mass = POOL_MASS.ball; bodies.push(b); }
+  for (const b of P.rackBalls) if (!b.dead){ b.mass = POOL_MASS.ball; bodies.push(b); if(b.triggerCd>0)b.triggerCd-=dt; }
   for (const en of G.enemies) if (!en.dead){ en.mass = en.boss?POOL_MASS.boss:en.elite?POOL_MASS.elite:POOL_MASS.foe; bodies.push(en); }
   // no spin for now (oz round 35): roadmap only — future pull-back-
   // then-push-forward, push path determines spin. core pool first.
-  for (const b of P.balls){
+  for (const b of [...P.balls,...P.rackBalls]){
     if (b.dead) continue;
     const sp = Math.hypot(b.vx,b.vy);
     if (sp>20 && b.def.tags.behavior==='boomerang'){
@@ -5571,33 +5682,37 @@ function poolPhysicsStep(dt, t){
     const a=bodies[i], b=bodies[j];
     if (a.dead || b.dead) continue;
     const aBall = !!a.mods, bBall = !!b.mods;
-    const ghost = (aBall && a.def.tags.behavior==='ghost') || (bBall && b.def.tags.behavior==='ghost');
+    const aRack = !!a.isRackBall, bRack = !!b.isRackBall;
+    const ghost = (aRack && a.def.tags.behavior==='ghost') || (bRack && b.def.tags.behavior==='ghost');
     let impact = 0;
-    if (ghost){
-      const ball = aBall?a:b, en = aBall?b:a;
-      if (Math.hypot(ball.x-en.x,ball.y-en.y) < ball.r+en.r)
-        impact = Math.hypot(ball.vx-en.vx, ball.vy-en.vy);
+    if (ghost && aBall!==bBall){
+      const ball=aRack?a:b, en=aRack?b:a;
+      if (Math.hypot(ball.x-en.x,ball.y-en.y)<ball.r+en.r)
+        impact=Math.hypot(ball.vx-en.vx,ball.vy-en.vy);
     } else impact = poolCollide(a,b,dt);
     if (impact<42) continue;
-    if (aBall !== bBall){
-      const ball = aBall?a:b, en = aBall?b:a;
-      const key = en.def.id+':'+Math.round(en.seed*1000);
-      if (G.t - (ball.hitCd[key]||-9) < 0.28) continue;
-      ball.hitCd[key] = G.t;
-      if (ball.hitsLeft<=0) continue; // spent cue keeps rolling, no more damage
-      ball.hitsLeft--;
-      if (ball.wallBounces>0) poolScore(ball.wallBounces*12*(P.buffs.bank?2:1), en.x, en.y-en.r-20, 'bank');
-      poolApplyBallEffects(ball, en, impact);
-      sfx('hit', ball.def.tags.element);
-      // spent balls lay exactly where they stop (oz): no vanish, no snap
-    } else if (!aBall && !bBall && impact>150){
-      // rack placement chain: hard horde-on-horde impacts wound both
-      poolDamageEnemy(a, impact*0.035, 'neutral', null);
-      poolDamageEnemy(b, impact*0.035, 'neutral', null);
+    if (aRack || bRack){
+      const rack=aRack?a:b, other=aRack?b:a;
+      if (aRack&&bRack){ poolTriggerRackBall(a,'hit',null); poolTriggerRackBall(b,'hit',null); }
+      else {
+        poolTriggerRackBall(rack,'hit',null);
+        if (!other.mods) poolDamageEnemy(other, impact*0.045, rack.def.tags.element, rack);
+        if (other.isCue && other.wallBounces>0)
+          poolScore(other.wallBounces*10*(P.buffs.bank?2:1),rack.x,rack.y-rack.r-20,'bank');
+      }
+      sfx('hit',rack.def.tags.element);
+    } else if (aBall !== bBall){
+      const ball=aBall?a:b, en=aBall?b:a;
+      poolDamageEnemy(en, impact*0.035, 'neutral', ball); // cue chips barricades
+      sfx('hit','neutral');
+    } else if (!aBall && !bBall && impact>170){
+      poolDamageEnemy(a,impact*0.03,'neutral',null);
+      poolDamageEnemy(b,impact*0.03,'neutral',null);
     }
   }
   G.enemies = G.enemies.filter(e=>!e.dead);
   P.balls = P.balls.filter(b=>!b.dead);
+  P.rackBalls = P.rackBalls.filter(b=>!b.dead);
 }
 function poolStatusTick(){
   // burn/venom/slow tick once per move spent (strike), as they ticked
@@ -5614,30 +5729,26 @@ function poolStatusTick(){
     currency:P.currency, enemies:G.enemies.length, combo:P.combo });
 }
 function poolCheckTransitions(dt){
-  const P = G.pool;
-  if (P.phase!=='play' || G.ended) return;
-  if (!G.enemies.length){
-    // rack clear: short grace so the last pocket/kill lands visually,
-    // cue can still be pocketed for currency, then shop.
-    if (P.clearTimer==null) P.clearTimer = 0.9;
-    P.clearTimer -= dt;
-    if (P.clearTimer<=0){ P.clearTimer = null; poolRackCleared(); }
+  const P=G.pool;
+  if(P.phase!=='play'||G.ended) return;
+  if(P.rackScore>=P.scoreTarget){
+    if(P.clearTimer==null) P.clearTimer=0.9;
+    P.clearTimer-=dt;
+    if(P.clearTimer<=0){P.clearTimer=null;poolRackCleared();}
     return;
   }
-  P.clearTimer = null;
-  const calm = [...P.balls, ...G.enemies].every(o=>Math.hypot(o.vx,o.vy)<25);
-  if (!calm) return;
-  // out of moves with foes left, table calm: rack fails (oz round 35)
-  if (P.movesLeft<=0){ poolRackFailed(); return; }
-  // snack level-up opens when the table calms, not mid-roll
-  if (G.pendingLevelups>0){ G.pendingLevelups--; poolOpenLevelup(); }
+  P.clearTimer=null;
+  const calm=[...P.balls,...P.rackBalls,...G.enemies].every(o=>Math.hypot(o.vx,o.vy)<25);
+  if(!calm) return;
+  if(P.movesLeft<=0 || !P.rackBalls.some(b=>!b.dead)){ poolRackFailed(); return; }
+  if(G.pendingLevelups>0){G.pendingLevelups--;poolOpenLevelup();}
 }
 function poolRackFailed(){
   const P = G.pool;
   P.fails++; P.lives--;
   const forfeited = P.escrow||0;
   P.escrow = 0; P.fracCurrency = P.rackStartFrac||0; // attempt earns nothing
-  slog('pool-rack-failed', { rack:P.rack, foesLeft:G.enemies.length,
+  slog('pool-rack-failed', { rack:P.rack, rackScore:P.rackScore, scoreTarget:P.scoreTarget, barricadesLeft:G.enemies.length,
     lives:P.lives, fails:P.fails, currency:P.currency, escrowForfeited:forfeited });
   if (P.lives<=0){ poolEnd(false); return; }
   // retry the same rack: foes/pegs reset, moves refill, balls re-spot.
@@ -5645,28 +5756,31 @@ function poolRackFailed(){
   // forfeited and rack score resets (no currency or score farm).
   // thorns/backfire translation: on-breach retribution -> retry foes
   // start pre-damaged.
-  banner(`out of moves — life lost, ¤${forfeited} escrow forfeited, rack ${P.rack} retries (${P.lives} ${P.lives===1?'life':'lives'} left)`);
+  banner(`target missed (${P.rackScore}/${P.scoreTarget}) — life lost, ¤${forfeited} escrow forfeited, rack ${P.rack} retries (${P.lives} ${P.lives===1?'life':'lives'} left)`);
   sfx('hit','fire');
   P.balls = []; P.cue = null; P.cueDrag = null; P.combo = 0;
   P.rackScore = 0; P.rackShots = 0; P.clearTimer = null;
-  G.enemies = poolRackLayout(P.rack);
+  G.enemies = poolBarricadeLayout(P.rack);
+  P.rackBalls = poolRackBallLayout(P.rack); P.pocketBonus={};
   P.pegs = poolPegs(P.rack);
+  for(const b of P.rackBalls) poolTriggerRackBall(b,'spawn',null);
   const pre = Math.min(0.6, (S.thorns?0.10:0) + (S.backfireDmg?0.15:0));
   if (pre) for (const en of G.enemies) en.hp = Math.max(1, Math.round(en.hp*(1-pre)));
   P.moveBonusApplied = poolMoveBonus();
-  P.movesMax = poolMovesForRack(P.rack, G.enemies.length);
+  P.movesMax = poolMovesForRack(P.rack, P.rackBalls.length);
   P.movesLeft = P.movesMax;
   poolMirrorFw(); poolSyncControls(); updateHud();
 }
 function poolRackCleared(){
   const P = G.pool;
-  const bonus = 10 + P.rack*4 + Math.max(0, 8-P.rackShots)*2;
+  const surplus=Math.max(0,P.rackScore-P.scoreTarget);
+  const bonus = 8 + P.rack*3 + P.movesLeft*2 + Math.min(25,Math.floor(Math.sqrt(surplus*2)));
   const banked = P.escrow||0; P.escrow = 0;
   P.currency += banked + bonus; P.earned += banked + bonus;
   poolScore(150+P.rack*50, W/2, poolTable().top+70, 'rack clear');
-  slog('pool-rack-clear', { rack:P.rack, shots:P.rackShots, bonus,
+  slog('pool-rack-clear', { rack:P.rack, shots:P.rackShots, rackScore:P.rackScore, scoreTarget:P.scoreTarget, surplus, bonus,
     escrowBanked:banked, currency:P.currency, score:P.score });
-  banner(`rack ${P.rack} cleared — ¤${banked} escrow banked + ¤${bonus} clear bonus`);
+  banner(`rack ${P.rack} target hit ${P.rackScore}/${P.scoreTarget} — ¤${banked} escrow banked + ¤${bonus} bonus`);
   sfx('level');
   P.buffs = {}; // shop power-ups last one rack
   P.phase = 'shop'; // attempt over: later pay (snack skip) is banked, not escrow
@@ -5747,18 +5861,16 @@ function poolShopRoll(){
     for (const d of list){ r-=w[d.rarity]||1; if(r<=0) return d; }
     return list[list.length-1];
   };
-  const orbPool = ORBS.filter(o=>!(G.fusedParents||[]).includes(o.id)
-    && (G.orbsOwned[o.id] || requiresMet(o))
-    && !(G.orbsOwned[o.id] && atLevelCap(o,G.orbsOwned[o.id])));
+  const orbPool = ORBS.filter(o=>!(G.fusedParents||[]).includes(o.id) && (G.orbsOwned[o.id] || requiresMet(o)));
   const items = [];
   const used = new Set();
   for (let i=0;i<3 && orbPool.length;i++){
     let def = pickWeighted(orbPool), guard=0;
     while (used.has(def.id) && guard++<12) def = pickWeighted(orbPool);
     used.add(def.id);
-    const owned = G.orbsOwned[def.id]||0;
+    const copies=P.deck.filter(id=>id===def.id).length;
     items.push({ kind:'orb', id:def.id, sold:false,
-      price:Math.round(10 + (RARITY_PIPS[def.rarity]||1)*7 + owned*6 + P.rack*1.5) });
+      price:Math.round(10 + (RARITY_PIPS[def.rarity]||1)*7 + copies*5 + P.rack*1.5) });
   }
   const snack = poolPassiveOffers(1)[0];
   if (snack) items.push({ kind:'snack', id:snack.def.id,
@@ -5805,7 +5917,7 @@ function poolRenderShop(){
   const P = G.pool;
   $('pool-shop-title').textContent = `rack ${P.rack} cleared — shop`;
   $('pool-shop-status').textContent =
-    `¤${P.currency} · score ${P.score} · lives ${'♥'.repeat(Math.max(0,P.lives))} · deck adjacency ${pct(poolAdjacency().mul)} (click a deck chip to move it left)`;
+    `¤${P.currency} · score ${P.score} · lives ${'♥'.repeat(Math.max(0,P.lives))} · rack adjacency ${pct(poolAdjacency().mul)} (click a rack chip to move it left)`;
   $('pool-shop-deck').innerHTML = poolDeckChipsHTML(true);
   $('pool-shop-deck').querySelectorAll('[data-pool-deck]').forEach(btn=>{
     btn.onclick = () => {
@@ -5825,11 +5937,11 @@ function poolRenderShop(){
   for (const item of P.shop){
     if (item.kind==='orb'){
       const d = findDef(item.id), owned = G.orbsOwned[item.id]||0;
-      const full = !owned && P.deck.length>=8;
-      card(`<div class="cname">${ELEMENTS[d.tags.element].glyph} ${d.name}${owned?` lv${owned}→${owned+1}`:' — new ball'}</div>
-        <div class="ctags">ball for your rack/deck · ${d.rarity} ${'◆'.repeat(RARITY_PIPS[d.rarity]||1)} · ${d.family?FAMILIES[d.family].name:'generic'} · ${d.tags.element} · ${d.tags.behavior}</div>
-        <div>${owned?levelDeltaText(d,owned+1):d.desc}</div>${poolTranslationHtml(d.id)}
-        <div class="ctags">${item.sold?'sold':full?'deck full (8) — cocktail to free a slot':`¤${item.price}`}</div>`,
+      const full = P.deck.length>=POOL_RACK_CAP;
+      card(`<div class="cname">${ELEMENTS[d.tags.element].glyph} ${d.name}${owned?` — another rack ball (lv${owned})`:' — new rack ball'}</div>
+        <div class="ctags">effect ball placed in your rack · pocket/on-hit/on-spawn triggers · ${d.rarity} ${'◆'.repeat(RARITY_PIPS[d.rarity]||1)} · ${d.family?FAMILIES[d.family].name:'generic'} · ${d.tags.element} · ${d.tags.behavior}</div>
+        <div>${d.desc} pocket value ${poolBallValue(d,owned||1)}.</div>${poolTranslationHtml(d.id)}
+        <div class="ctags">${item.sold?'sold':full?`rack full (${POOL_RACK_CAP}) — cocktail to free a slot`:`¤${item.price}`}</div>`,
         ()=>poolBuy(item), item.sold || full || P.currency<item.price, 'r-'+d.rarity);
     } else if (item.kind==='snack'){
       const d = findDef(item.id), owned = G.picks.find(p=>p.id===item.id)?.lvl||0;
@@ -5894,13 +6006,9 @@ function poolBuy(item){
   replayInput('pool-buy', { kind:item.kind, id:item.id });
   if (item.kind==='orb'){
     const was = G.orbsOwned[item.id]||0;
-    G.orbsOwned[item.id] = was+1;
-    if (!was) P.deck.push(item.id);
-    const def = findDef(item.id);
+    if(!was) G.orbsOwned[item.id]=1; // unlock type; buying again adds another rack copy
+    P.deck.push(item.id);
     checkSets();
-    if (maybeEvolution(def, G.orbsOwned[item.id])){
-      G.pool.afterLevelupShop = true; G.levelup = true; renderEvolution(); return true;
-    }
   } else if (item.kind==='snack'){
     const def = findDef(item.id);
     const owned = G.picks.find(p=>p.id===item.id);
@@ -5941,7 +6049,10 @@ function poolCocktail(aId, bId, cost){
   const pos = Math.min(P.deck.indexOf(aId), P.deck.indexOf(bId));
   applyFusion(offer);
   G.orbsOwned[def.id] = Math.max(def.cocktailLevels[aId], def.cocktailLevels[bId]);
-  P.deck = P.deck.filter(id=>id!==aId && id!==bId);
+  // remove one instance of each ingredient; extra copies stay racked
+  P.deck.splice(P.deck.indexOf(aId),1); P.deck.splice(P.deck.indexOf(bId),1);
+  if(P.deck.includes(aId)) G.orbsOwned[aId]=aLvl;
+  if(P.deck.includes(bId)) G.orbsOwned[bId]=bLvl;
   P.deck.splice(Math.max(0,pos), 0, def.id);
   P.selected = Math.max(0,pos);
   P.cocktailFirst = null; P.cocktailStage = null;
@@ -5963,11 +6074,11 @@ function poolEnd(won){
   $('crashdump').textContent =
 `mode: pool (prototype)
 seed: ${G.seed} · traits: ${seedTraits(G.seed).labels.join(', ')}
-ending: out of lives on rack ${P.rack} (moves ran out)
+ending: out of lives on rack ${P.rack} (score target missed)
 score: ${P.score}   shots: ${P.shots}   best combo: ×${P.comboBest}
-pocketed: ${P.pocketed}   defeated by damage: ${P.killed}   rack fails: ${P.fails}
-currency: ¤${P.currency} held · ¤${P.earned} earned (pockets + kills pay)
-deck: ${P.deck.map(id=>`${findDef(id).name} lv${G.orbsOwned[id]||1}`).join(' → ')}
+effect balls pocketed: ${P.pocketed}   barricades broken: ${P.killed}   rack fails: ${P.fails}
+currency: ¤${P.currency} held · ¤${P.earned} earned (pocketing effect balls pays)
+rack: ${P.deck.map(id=>`${findDef(id).name} lv${G.orbsOwned[id]||1}`).join(' → ')}
 passives: ${G.picks.map(p=>`${findDef(p.id).name} lv${p.lvl}`).join(', ')||'none'}`;
   show('screen-end'); $('hud').classList.add('hidden');
 }
@@ -5975,8 +6086,7 @@ function poolSyncControls(){
   const P = G?.pool; if (!P) return;
   const def = poolSelectedDef();
   $('pool-status').textContent =
-    `rack ${P.rack}${P.rack%5===0?' ☠':''} · moves ${P.movesLeft} · ¤${P.currency}${P.escrow?` (+¤${P.escrow} escrow)`:''} · ` +
-    `${def?def.name+' lv'+(G.orbsOwned[def.id]||1):'no orb'}`;
+    `rack ${P.rack}${P.rack%5===0?' ☠':''} · score ${P.rackScore}/${P.scoreTarget} · moves ${P.movesLeft} · ¤${P.currency}${P.escrow?` (+¤${P.escrow} escrow)`:''}`;
   $('pool-deck').innerHTML = poolDeckChipsHTML(true, true);
   $('pool-deck').querySelectorAll('[data-pool-deck]').forEach(btn=>{
     btn.onclick = () => { P.selected = Number(btn.dataset.poolDeck); poolSyncControls(); };
@@ -5984,6 +6094,10 @@ function poolSyncControls(){
   if (P.cueDrag) $('pool-status').textContent = P.cueDrag.cancel
     ? 'release to cancel' : `power ${Math.round(P.power*100)}% — release to strike`;
   $('btn-pool-strike').disabled = P.phase!=='play' || P.movesLeft<=0;
+}
+function poolIsAiming(){
+  const P=G?.pool;
+  return !!P && P.phase==='play' && ((P.cueDrag&&!P.cueDrag.cancel)||P.keyboardAiming);
 }
 function poolAimLine(){
   // preview (oz round 36): path to first hit, cue deflection path,
@@ -5993,8 +6107,8 @@ function poolAimLine(){
   if (!def) return null;
   const dx = Math.cos(P.aim), dy = Math.sin(P.aim);
   const t = poolTable();
-  const cueR = clamp(def.radius*S.orbRadiusMul,7,15);
-  let bestT = 1400, hit = null, hitPeg = null;
+  const cueR = 11;
+  let bestT = POOL_PREVIEW_LENGTH, hit = null, hitPeg = null;
   const rayCircle = (ox, oy, rr) => {
     const proj = ox*dx+oy*dy;
     if (proj<0) return null;
@@ -6002,7 +6116,7 @@ function poolAimLine(){
     if (perp2>rr*rr) return null;
     return proj-Math.sqrt(Math.max(0,rr*rr-perp2));
   };
-  for (const en of G.enemies){
+  for (const en of [...G.pool.rackBalls,...G.enemies]){
     if (en.dead) continue;
     const tt = rayCircle(en.x-cue.x, en.y-cue.y, en.r+cueR);
     if (tt!=null && tt<bestT){ bestT=tt; hit=en; hitPeg=null; }
@@ -6025,11 +6139,12 @@ function poolAimLine(){
     nx/=nd; ny/=nd;
     const dn = dx*nx+dy*ny;
     const txv = dx-dn*nx, tyv = dy-dn*ny, tmag = Math.hypot(txv,tyv);
-    const targetLen = 46 + 74*Math.max(0,dn);
+    const remaining=Math.max(0,POOL_PREVIEW_LENGTH-bestT);
+    const targetLen = Math.min(remaining*0.62, 70 + 150*Math.max(0,dn));
     targetPath = { x:hit.x, y:hit.y, dx:nx, dy:ny, len:targetLen,
       x2:hit.x+nx*targetLen, y2:hit.y+ny*targetLen };
     if (tmag>0.04){
-      const cueLen = 30 + 78*tmag;
+      const cueLen = Math.min(Math.max(0,POOL_PREVIEW_LENGTH-bestT-targetLen), 45 + 130*tmag);
       deflection = { x:gx, y:gy, dx:txv/tmag, dy:tyv/tmag, len:cueLen,
         x2:gx+txv/tmag*cueLen, y2:gy+tyv/tmag*cueLen, kind:'ball' };
     } else {
@@ -6040,14 +6155,16 @@ function poolAimLine(){
     nx/=nd; ny/=nd;
     const dn = dx*nx+dy*ny;
     const rx = dx-2*dn*nx, ry = dy-2*dn*ny;
-    deflection = { x:gx, y:gy, dx:rx, dy:ry, len:84,
-      x2:gx+rx*84, y2:gy+ry*84, kind:'peg' };
+    const len=Math.min(170,Math.max(0,POOL_PREVIEW_LENGTH-bestT));
+    deflection = { x:gx, y:gy, dx:rx, dy:ry, len,
+      x2:gx+rx*len, y2:gy+ry*len, kind:'peg' };
   } else if (railAxis){
     const rx = railAxis==='x'?-dx:dx, ry = railAxis==='y'?-dy:dy;
-    deflection = { x:gx, y:gy, dx:rx, dy:ry, len:84,
-      x2:gx+rx*84, y2:gy+ry*84, kind:'rail' };
+    const len=Math.min(170,Math.max(0,POOL_PREVIEW_LENGTH-bestT));
+    deflection = { x:gx, y:gy, dx:rx, dy:ry, len,
+      x2:gx+rx*len, y2:gy+ry*len, kind:'rail' };
   }
-  return { cue, dx, dy, t:bestT, hit, hitPeg, railAxis,
+  return { cue, dx, dy, t:bestT, previewLength:POOL_PREVIEW_LENGTH, hit, hitPeg, railAxis,
     x:gx, y:gy, deflection, targetPath };
 }
 function poolTouchDiagram(){
@@ -6061,6 +6178,18 @@ function poolTouchDiagram(){
     power:P.power, cancel:d.cancel, aim:P.aim,
     pullFrac:clamp(d.pull/POOL_FULL_PULL_PX,0,1) };
 }
+function poolDrawFadingLine(x,y,x2,y2,startDist,color,width){
+  const len=Math.hypot(x2-x,y2-y); if(len<1)return;
+  const steps=Math.max(2,Math.ceil(len/18));
+  ctx.lineWidth=width; ctx.lineCap='round';
+  for(let i=0;i<steps;i++){
+    const a=i/steps,b=(i+1)/steps;
+    ctx.globalAlpha=poolPreviewAlpha(startDist+len*(a+b)/2);
+    ctx.strokeStyle=color; ctx.beginPath();
+    ctx.moveTo(x+(x2-x)*a,y+(y2-y)*a); ctx.lineTo(x+(x2-x)*b,y+(y2-y)*b); ctx.stroke();
+  }
+  ctx.globalAlpha=1; ctx.lineCap='butt';
+}
 function renderPool(){
   const P = G.pool, t = poolTable(), th = currentTheme();
   // table felt + rails; top rail carries moves/lives (no firewall)
@@ -6072,7 +6201,7 @@ function renderPool(){
   ctx.fillRect(t.left-14,t.top-18,(t.w+28)*clamp(P.movesMax?P.movesLeft/P.movesMax:1,0,1),4);
   ctx.font='bold 12px monospace'; ctx.textAlign='center';
   ctx.fillStyle = P.movesLeft<=2 ? '#ff7a59' : elColor('shield');
-  ctx.fillText(`⬢ moves ${P.movesLeft}/${P.movesMax} · lives ${'♥'.repeat(Math.max(0,P.lives))}`, t.cx, t.top-24);
+  ctx.fillText(`score ${P.rackScore}/${P.scoreTarget} · moves ${P.movesLeft}/${P.movesMax} · lives ${'♥'.repeat(Math.max(0,P.lives))}`, t.cx, t.top-24);
   // pockets with multipliers + magnetism radius hint
   for (const p of POOL_POCKETS){
     const pk = poolPocketPos(p);
@@ -6081,7 +6210,7 @@ function renderPool(){
     ctx.fillStyle='#02040a'; ctx.strokeStyle='#ffd24d'; ctx.lineWidth=3;
     ctx.beginPath(); ctx.arc(pk.x,pk.y,pk.r,0,7); ctx.fill(); ctx.stroke();
     ctx.fillStyle='#ffd24d'; ctx.font='bold 13px monospace';
-    ctx.fillText(pk.label,pk.x,pk.y+4);
+    ctx.fillText(`×${pk.mult+(P.pocketBonus[pk.id]||0)}`,pk.x,pk.y+4);
   }
   // pegs
   for (const pg of P.pegs){
@@ -6092,42 +6221,40 @@ function renderPool(){
       ctx.fillText('⚡'.repeat(pg.charge),pg.x,pg.y-pg.r-4); }
   }
   // aim line + ghost + deflection (generous, Ultrapool feel)
-  if (P.phase==='play'){
-    const aim = poolAimLine();
+  if (P.phase==='play' && (poolIsAiming() || P.cueDrag)){
+    const aim = poolIsAiming() ? poolAimLine() : {cue:poolCuePos(),dx:Math.cos(P.aim),dy:Math.sin(P.aim)};
     if (aim){
-      ctx.strokeStyle='rgba(255,255,255,0.85)'; ctx.lineWidth=2; ctx.setLineDash([7,6]);
-      ctx.beginPath(); ctx.moveTo(aim.cue.x,aim.cue.y); ctx.lineTo(aim.x,aim.y); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2;
-      ctx.beginPath(); ctx.arc(aim.x,aim.y,11,0,7); ctx.stroke();
+      if(poolIsAiming()){
+        poolDrawFadingLine(aim.cue.x,aim.cue.y,aim.x,aim.y,0,'#ffffff',2.5);
+        ctx.globalAlpha=poolPreviewAlpha(aim.t);
+        ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2;
+        ctx.beginPath(); ctx.arc(aim.x,aim.y,11,0,7); ctx.stroke(); ctx.globalAlpha=1;
+      }
       // struck ball's projected path (element color, arrowhead)
       if (aim.targetPath){
         const tp = aim.targetPath;
-        ctx.strokeStyle=elColor(aim.hit.affinity); ctx.lineWidth=3; ctx.setLineDash([5,4]);
-        ctx.beginPath(); ctx.moveTo(tp.x,tp.y); ctx.lineTo(tp.x2,tp.y2); ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle=elColor(aim.hit.affinity);
+        const hitColor=aim.hit.isRackBall?elColor(aim.hit.def.tags.element):elColor(aim.hit.affinity);
+        poolDrawFadingLine(tp.x,tp.y,tp.x2,tp.y2,aim.t,hitColor,3);
+        ctx.globalAlpha=poolPreviewAlpha(aim.t+tp.len); ctx.fillStyle=hitColor;
         ctx.beginPath();
         ctx.moveTo(tp.x2+tp.dx*9,tp.y2+tp.dy*9);
         ctx.lineTo(tp.x2-tp.dy*6,tp.y2+tp.dx*6);
         ctx.lineTo(tp.x2+tp.dy*6,tp.y2-tp.dx*6);
-        ctx.closePath(); ctx.fill();
+        ctx.closePath(); ctx.fill(); ctx.globalAlpha=1;
         ctx.fillStyle='#ffd24d'; ctx.font='bold 11px monospace';
-        ctx.fillText(`${aim.hit.def.name} ¤${aim.hit.value}`,aim.hit.x,aim.hit.y-aim.hit.r-18);
+        ctx.fillText(aim.hit.isRackBall?`${aim.hit.def.name} ${aim.hit.value} pts`:`barricade ¤${aim.hit.value}`,aim.hit.x,aim.hit.y-aim.hit.r-18);
       }
       // cue deflection after first contact (white) / dead-stop marker
       if (aim.deflection){
         const df = aim.deflection;
         if (df.len>0){
-          ctx.strokeStyle='rgba(255,255,255,0.9)'; ctx.lineWidth=2.5; ctx.setLineDash([3,5]);
-          ctx.beginPath(); ctx.moveTo(df.x,df.y); ctx.lineTo(df.x2,df.y2); ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.fillStyle='#fff';
+          poolDrawFadingLine(df.x,df.y,df.x2,df.y2,aim.t+(aim.targetPath?.len||0),'#ffffff',2.5);
+          ctx.globalAlpha=poolPreviewAlpha(aim.t+df.len); ctx.fillStyle='#fff';
           ctx.beginPath();
           ctx.moveTo(df.x2+df.dx*8,df.y2+df.dy*8);
           ctx.lineTo(df.x2-df.dy*5,df.y2+df.dx*5);
           ctx.lineTo(df.x2+df.dy*5,df.y2-df.dx*5);
-          ctx.closePath(); ctx.fill();
+          ctx.closePath(); ctx.fill(); ctx.globalAlpha=1;
         } else {
           ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2;
           ctx.beginPath(); ctx.arc(df.x,df.y,5,0,7); ctx.stroke();
@@ -6135,12 +6262,9 @@ function renderPool(){
       }
       // cue preview disc only before first strike / after a scratch;
       // a live cue ball renders itself, moving or stopped
-      if (!poolLiveCue()){
-        const def = poolSelectedDef();
-        drawShape(ELEMENTS[def.tags.element].shape, aim.cue.x, aim.cue.y, 12,
-          elColor(def.tags.element), '#fff');
-        ctx.fillStyle='#0a0e14'; ctx.font='bold 12px monospace';
-        ctx.fillText(elGlyph(def.tags.element),aim.cue.x,aim.cue.y+4);
+      if (!poolLiveCue() && poolIsAiming()){
+        ctx.fillStyle='#fff'; ctx.strokeStyle='#0a0e14'; ctx.lineWidth=2;
+        ctx.beginPath(); ctx.arc(aim.cue.x,aim.cue.y,11,0,7); ctx.fill(); ctx.stroke();
       }
       if (P.cueDrag){
         // superimposed cue stick: behind the cue ball, pulls back with drag
@@ -6208,7 +6332,7 @@ function renderPool(){
       }
     }
   }
-  // horde rack balls: shape by type, glyph+value, hp arc, status badges
+  // barricades: shape by type, glyph+bonus, hp arc, status badges
   for (const en of G.enemies){
     if (en.dead) continue;
     const col = elColor(en.affinity);
@@ -6222,13 +6346,27 @@ function renderPool(){
     ctx.beginPath(); ctx.arc(en.x,en.y,en.r+3,-Math.PI/2,
       -Math.PI/2+Math.PI*2*clamp(en.hp/en.maxHp,0,1)); ctx.stroke();
     ctx.fillStyle='#ffd24d'; ctx.font='bold 10px monospace';
-    ctx.fillText(`¤${en.value}`,en.x,en.y+en.r+13);
+    ctx.fillText(`▦ ¤${en.value}`,en.x,en.y+en.r+13);
     const badges = [en.burn>0?'🜂':'',en.venom>0?'☠':'',en.slow>0?'❄':'',
       en.curseStacks?`☾×${en.curseStacks}`:'',en.armor>0?'⬡':''].filter(Boolean).join(' ');
     if (badges){ ctx.fillStyle='#fff'; ctx.font='bold 11px monospace';
       ctx.fillText(badges,en.x,en.y-en.r-8); }
     if (en.name){ ctx.fillStyle='#ffd24d'; ctx.font='bold 12px monospace';
       ctx.fillText(en.name,en.x,en.y-en.r-22); }
+  }
+  // rack effect balls: the objective. value + trigger glyphs visible.
+  for (const b of P.rackBalls){
+    if(b.dead) continue;
+    ctx.strokeStyle=elColor(b.def.tags.element); ctx.globalAlpha=0.5; ctx.lineWidth=2;
+    ctx.beginPath(); b.trail.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y)); ctx.stroke(); ctx.globalAlpha=1;
+    const els=b.def.elements||[b.def.tags.element];
+    drawShape(ELEMENTS[els[0]].shape,b.x,b.y,b.r,elColor(els[0]),'#fff');
+    ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(b.x,b.y,b.r+3,0,7); ctx.stroke();
+    ctx.fillStyle='#0a0e14'; ctx.font='bold 12px monospace';
+    ctx.fillText(els.map(e=>elGlyph(e)).join(''),b.x,b.y+4);
+    ctx.fillStyle='#ffd24d'; ctx.font='bold 10px monospace';
+    ctx.fillText(`${b.value}`,b.x,b.y+b.r+13);
   }
   // cue volley balls + trails
   for (const b of P.balls){
@@ -6238,9 +6376,10 @@ function renderPool(){
     b.trail.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
     ctx.stroke(); ctx.globalAlpha=1;
     const els = b.def.elements||[b.def.tags.element];
-    drawShape(ELEMENTS[els[0]].shape,b.x,b.y,b.r,elColor(els[0]),'#fff');
+    if(b.isCue){ctx.fillStyle='#fff';ctx.strokeStyle='#0a0e14';ctx.lineWidth=2;ctx.beginPath();ctx.arc(b.x,b.y,11,0,7);ctx.fill();ctx.stroke();}
+    else {drawShape(ELEMENTS[els[0]].shape,b.x,b.y,b.r,elColor(els[0]),'#fff');
     ctx.fillStyle='#0a0e14'; ctx.font='bold 11px monospace';
-    ctx.fillText(els.map(e=>elGlyph(e)).join(''),b.x,b.y+4);
+    ctx.fillText(els.map(e=>elGlyph(e)).join(''),b.x,b.y+4);}
   }
   // fx + texts
   for (const p of G.particles){
@@ -6292,13 +6431,13 @@ function updateHud(){
   if (G.mode==='pool'){
     const P=G.pool;
     $('timer').textContent = `rack ${P.rack}`;
-    $('phase').textContent = P.phase==='shop' ? 'shop' : `pool · ${P.movesLeft} moves`;
+    $('phase').textContent = P.phase==='shop' ? 'shop' : `pool · ${P.rackScore}/${P.scoreTarget}`;
     $('xpfill').style.width = clamp(G.xp/G.xpNext*100,0,100)+'%';
     $('xplabel').textContent = `lv ${G.level} · score ${P.score}`;
     $('fwfill').style.width = clamp(P.movesMax?P.movesLeft/P.movesMax*100:100,0,100)+'%';
     $('armorfill').style.width = '0%';
     $('fwlabel').textContent = `⬢ moves ${P.movesLeft}/${P.movesMax} · lives ${'♥'.repeat(Math.max(0,P.lives))}`;
-    $('kills').textContent = `¤${P.currency} · pocketed ${P.pocketed} · killed ${P.killed}`;
+    $('kills').textContent = `¤${P.currency} · pocketed ${P.pocketed} · barricades ${P.killed}`;
     $('families').classList.remove('hidden');
     $('families').textContent = `deck adj ${pct(poolAdjacency().mul)}`;
     $('curses').textContent = P.combo>=3?`✳ combo ×${P.combo}`:'';
@@ -6843,10 +6982,10 @@ addEventListener('keydown', e=>{
     if (e.key===' '||e.key==='Enter'){ e.preventDefault(); poolStrike(); return; }
     if (e.key==='Tab'){ e.preventDefault();
       G.pool.selected=(G.pool.selected+1)%G.pool.deck.length; poolSyncControls(); return; }
-    if (e.key==='ArrowLeft'||e.key.toLowerCase()==='a') G.pool.aim-=0.045;
-    if (e.key==='ArrowRight'||e.key.toLowerCase()==='d') G.pool.aim+=0.045;
-    if (e.key==='ArrowUp'||e.key.toLowerCase()==='w') G.pool.power=clamp(G.pool.power+0.04,0.15,1);
-    if (e.key==='ArrowDown'||e.key.toLowerCase()==='s') G.pool.power=clamp(G.pool.power-0.04,0.15,1);
+    if (e.key==='ArrowLeft'||e.key.toLowerCase()==='a'){G.pool.aim-=0.045;G.pool.keyboardAiming=true;}
+    if (e.key==='ArrowRight'||e.key.toLowerCase()==='d'){G.pool.aim+=0.045;G.pool.keyboardAiming=true;}
+    if (e.key==='ArrowUp'||e.key.toLowerCase()==='w'){G.pool.power=clamp(G.pool.power+0.04,0.15,1);G.pool.keyboardAiming=true;}
+    if (e.key==='ArrowDown'||e.key.toLowerCase()==='s'){G.pool.power=clamp(G.pool.power-0.04,0.15,1);G.pool.keyboardAiming=true;}
     poolSyncControls();
   }
   if (e.key==='Escape' || e.key.toLowerCase()==='p') G?.paused ? $('btn-unpause').click() : pauseGame();
@@ -7017,4 +7156,7 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   poolCuePos, poolCueDragStart, poolCueDragMove, poolCueDragEnd, poolTouchDiagram,
   poolStrikeSpeed, poolPhysics:POOL_PHYSICS, poolRollFriction, pct,
   modeTranslations:MODE_TRANSLATIONS, modeTranslation, poolMass:POOL_MASS,
-  poolComboBump, poolComboPayCap:POOL_COMBO_PAY_CAP, poolRackCleared };
+  poolComboBump, poolComboPayCap:POOL_COMBO_PAY_CAP, poolRackCleared,
+  poolIsAiming, poolPreviewLength:POOL_PREVIEW_LENGTH, poolPreviewAlpha,
+  poolBallValue, poolScoreTarget, poolPocketRackBall, poolTriggerRackBall,
+  poolBarricadeLayout, poolRackBallLayout };
