@@ -55,31 +55,41 @@
   </div>
 
   <section id="screen-start" class="screen">
-    <h1>sigsegv</h1>
-    <p class="tag">hold the firewall. the horde is invalid memory access.</p>
-    <p class="how">drag anywhere to steer the launcher. it auto-fires. orbs bounce off the horde — there are no pegs, the horde is the pegs. level up, pick 1 of 3, don't let them chew through the firewall.</p>
-    <button id="btn-start" class="big">▶ start run</button>
-    <button id="btn-pool" class="big">⬢ pool (prototype)</button>
-    <button id="btn-daily">⚄ daily seed run</button>
-    <div class="row seed-row">
-      <input id="seed-input" type="text" inputmode="text" autocomplete="off"
-        placeholder="seed — number or word" aria-label="custom seed">
-      <button id="btn-seed-start">▶ seeded run</button>
-      <button id="btn-seed-share" aria-label="copy seed link">⧉ share seed</button>
+    <div class="home-core">
+      <h1>sigsegv</h1>
+      <p class="tag">hold the firewall. the horde is invalid memory access.</p>
+      <button id="btn-resume" class="big hidden">↻ resume run</button>
+      <button id="btn-start" class="big">▶ pachinko run</button>
+      <button id="btn-pool" class="big">⬢ pool (prototype)</button>
+      <div class="row home-secondary">
+        <button id="btn-daily">⚄ daily seed</button>
+        <button id="btn-codex">codex</button>
+        <button id="btn-settings">accessibility</button>
+      </div>
+      <p id="best" class="dim"></p>
     </div>
-    <p id="seed-traits" class="dim small"></p>
-    <div class="row">
+    <details class="home-fold">
+      <summary>how to play</summary>
+      <p class="how">pachinko: drag anywhere to steer the launcher. it auto-fires. orbs bounce off the horde — there are no pegs, the horde is the pegs. level up, pick 1 of 3, don't let them chew through the firewall.</p>
+      <p class="how">pool: press and drag back to pull the cue, release to strike. drag back close to where you pressed to cancel. the cue ball stays where it lands.</p>
+    </details>
+    <details class="home-fold">
+      <summary>seeds + replays</summary>
+      <div class="row seed-row">
+        <input id="seed-input" type="text" inputmode="text" autocomplete="off"
+          placeholder="seed — number or word" aria-label="custom seed">
+        <button id="btn-seed-start">▶ seeded run</button>
+        <button id="btn-seed-share" aria-label="copy seed link">⧉ share seed</button>
+      </div>
+      <p id="seed-traits" class="dim small"></p>
       <button id="btn-import-replay">↺ import replay / bundle</button>
       <input id="replay-file" type="file" accept="application/json,.json" class="hidden" aria-label="replay file">
-    </div>
-    <button id="btn-resume" class="big hidden">↻ resume run</button>
-    <div class="row">
-      <button id="btn-codex">codex</button>
-      <button id="btn-settings">accessibility</button>
-    </div>
-    <div class="row" id="home-themes" aria-label="theme"></div>
-    <p id="best" class="dim"></p>
-    <p class="dim small">v1 lab build · 3–5 minute runs · works offline once loaded</p>
+    </details>
+    <details class="home-fold">
+      <summary>themes</summary>
+      <div class="row" id="home-themes" aria-label="theme"></div>
+    </details>
+    <p class="dim small">works offline once loaded</p>
   </section>
 
   <section id="screen-levelup" class="screen hidden">
@@ -95,15 +105,14 @@
     <div id="pool-status">pool</div>
     <div id="pool-deck" aria-label="rack deck order"></div>
     <div class="pool-sliders">
-      <label>power <input id="pool-power" type="range" min="15" max="100" value="62"></label>
-      <label>spin <input id="pool-spin" type="range" min="-100" max="100" value="0"></label>
+      <label>spin <span id="pool-spin-val">0%</span> <input id="pool-spin" type="range" min="-100" max="100" value="0"></label>
     </div>
     <div class="row pool-actions">
       <button id="btn-pool-orb">↻ orb</button>
       <button id="btn-pool-strike" class="big">⬢ strike</button>
       <button id="btn-pool-home">home</button>
     </div>
-    <p class="dim small">drag on table to aim · pockets + kills pay ¤ · horde advances after every shot</p>
+    <p class="dim small">press + drag back to pull the cue · release to strike · drag back close to cancel · cue ball stays where it lands</p>
   </div>
 
   <section id="screen-pool-shop" class="screen hidden">

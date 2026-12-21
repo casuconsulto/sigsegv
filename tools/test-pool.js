@@ -180,5 +180,57 @@ function settle(maxSteps=60*20){
     `lv${G2.level} pending${G2.pendingLevelups}`);
 }
 
+
+// round 34: ultrapool cue drag + persistent cue ball + percentages + home
+{
+  T.startPool(20261221);
+  const G=T.state(), P=G.pool, cue0={...T.poolCuePos()};
+  // press superimposes cue; small drag back cancels on release
+  ok(T.poolCueDragStart(210,600)===true && !!P.cueDrag,'press down starts cue drag');
+  T.poolCueDragMove(214,612);
+  ok(P.cueDrag.cancel===true,'drag close to press point = cancel zone');
+  ok(T.poolCueDragEnd()==='cancel' && P.phase==='aim' && P.shots===0,
+    'release in cancel zone cancels shot, no move spent');
+  // drag back (down) fires up; power scales with pull
+  T.poolCueDragStart(210,520); T.poolCueDragMove(210,720);
+  ok(Math.abs(P.aim+Math.PI/2)<0.01,'pull back down aims up',P.aim);
+  ok(P.power>0.8,'long pull = high power %',P.power);
+  drawn.length=0; T.render();
+  ok(drawn.some(d=>/power \d+%/.test(d.text)),'power shown as percentage while aiming');
+  ok(T.poolCueDragEnd()==='fire' && P.phase==='rolling','release past cancel zone strikes');
+  ok(P.balls[0].isCue===true,'first volley ball is the cue ball');
+  settle();
+  if(P.phase==='aim'){
+    const cue1=T.poolCuePos();
+    ok(Math.hypot(cue1.x-cue0.x,cue1.y-cue0.y)>20,
+      'cue ball remains where it lands, no reset to center',JSON.stringify(cue1));
+    // next shot starts from landed position
+    const before={...cue1}; P.aim=-Math.PI/2; P.power=0.2; P.spin=0;
+    T.poolStrike();
+    ok(Math.abs(P.balls[0].x-before.x)<19 && Math.abs(P.balls[0].y-before.y)<1,
+      'next shot struck from landed cue position');
+    settle();
+  } else ok(true,'rack cleared (cue persistence moot)');
+  // scratch: pocketed cue re-spots at head spot
+  T.startPool(777); const G2=T.state(), P2=G2.pool;
+  P2.cue={x:80,y:200};
+  const pk=T.poolPocketPos({fx:0,fy:0.5,mult:3,id:'ml',label:'×3'});
+  const ball={def:T.findDef('pebble'),isCue:true,x:pk.x,y:pk.y,vx:0,vy:0,r:9,pocketed:false,dead:false};
+  T.poolPocketCheck(ball,true);
+  const home=T.poolCuePos();
+  ok(ball.pocketed && home.y>400,'pocketed cue (scratch) re-spots at head spot',JSON.stringify(home));
+  ok(T.pct(1.23)==='123%' && T.pct(0.87)==='87%','multipliers format as percentages');
+  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+  const css=fs.readFileSync(path.join(root,'style.css'),'utf8');
+  ok((html.match(/<details class="home-fold">/g)||[]).length===3,
+    'home plumbing behind 3 expandables');
+  ok(html.indexOf('btn-start')<html.indexOf('home-fold') &&
+     html.indexOf('seed-input')>html.indexOf('home-fold'),
+    'home core first, seed plumbing folded');
+  ok(css.includes('#screen-start') && css.includes('overflow-y:auto') &&
+     css.includes('max-width:420px'),'home mobile-first scroll, capped width (390px safe)');
+  ok(!html.includes('pool-power'),'pool power slider gone (drag sets power)');
+}
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail?1:0);

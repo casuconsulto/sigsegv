@@ -620,3 +620,12 @@ oz: "POOL PROTOTYPE." Ultrapool is the reference implementation for pool mechani
 - **reuse**: same data/orbs/elements/families/affinities, seeded rng (seed input honored), session log (`pool-*` entries: start/rack/shot/defeat/pay/breach/shop/buy/cocktail/end), replay inputs for shots/buys/cocktail. pool state never writes the pachinko save; no pool resume in prototype.
 - verified headless: `tools/test-pool.js` 33/33 (rack layout, determinism, strike/settle/advance, pocket-kill pays multiplied, damage-kill pays, magnetism, cue pocket pays, clear→shop→buy→escalate, boss rack 5, cocktail halves, adjacency reorder, snack xp); visuals/offer-layout/fusion/xp-bubble/audit guards still green. naive auto-aim sim clears rack 1 in 9 shots. sw cache `sigsegv-v35-pool-prototype`.
 - owed: oz phone verdict — aim/spin feel, pocket magnetism generosity, shot pacing, currency rates, shop prices, boss rack.
+
+## round 34 — home declutter + pool cue (2026-12-21, oz)
+
+- **home decluttered**: initial load was super crowded. core surface only — title, tag, resume (when present), pachinko + pool mode buttons, daily/codex/accessibility row, best. plumbing behind expandables: how to play, seeds + replays, themes. mobile-first, scrolls, capped 420px, no horizontal overflow at 390px.
+- **pool ultrapool aiming**: press down superimposes the cue stick behind the cue ball; drag back pulls the cue back (tip gap + power % scale with pull); release strikes; drag back close to the press point (under 30px pull) shows `release to cancel` and cancels with no move spent. power slider removed — drag is power. spin slider stays, shown as %.
+- **cue ball persists**: remains where it lands between shots; next shot struck from there. only a pocketed cue (scratch, labeled) or a fresh rack re-spots it at the head spot. spent cue (hits exhausted) keeps rolling without damage instead of vanishing.
+- **percentages not decimals in ui**: adjacency/damage/cooldown/pull/swept-xp/tuning multipliers and card text read as % (e.g. adj 123%), never ×1.23.
+- verified headless: `tools/test-pool.js` 49/49 (drag cancel/fire/power %, cue persistence + next-shot origin, scratch re-spot, pct formatting, home expandables/order/width, power slider gone); other guards green.
+- owed: oz phone verdict — home feel, cue pull/cancel feel, cue-position strategy.

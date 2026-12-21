@@ -366,9 +366,9 @@ const PASSIVES = [
     visual:'faint true-radius fire ring + flame ticks around every orb',
     levels:['all orbs become fire and sear enemies within 34px (6 dps aura, ignites)',
       'aura radius 44px, aura damage +50%, ignite chance up',
-      'every 3s the aura pulses outward (×1.8 radius) for burst damage',
+      'every 3s the aura pulses outward (180% radius) for burst damage',
       'aura radius 52px; burning enemies in the aura take +35% aura damage',
-      'pulse becomes a nova: every 2.4s, ×2.2 radius, ignites everything it touches'],
+      'pulse becomes a nova: every 2.4s, 220% radius, ignites everything it touches'],
     beyond:'aura radius +6px, aura damage +25%',
     apply:(s,g,lvl)=>{ s.searing=true;
       if(lvl===1){ s.auraRadius=34; s.auraDps=6; s.auraIgnite=0.30; }
@@ -478,10 +478,10 @@ const PASSIVES = [
     tags:{ element:'metal', effect:'magnet', scaling:'xp' },
     desc:'magnet radius 80px: xp orbs stream to your finger.',
     visual:'faint dashed magnet ring at finger, xp orbs stream in',
-    levels:['magnet radius 80px, pull ×1','magnet radius 115px, pull ×1.15, collect radius +14',
-      'magnet radius 155px, orbs pulled faster (pull ×1.45)','magnet radius 200px, pull ×1.7, collect radius +14',
-      'magnet radius 260px, pull ×2 — the field comes to you'],
-    beyond:'magnet radius +30px, pull +0.15',
+    levels:['magnet radius 80px, pull 100%','magnet radius 115px, pull 115%, collect radius +14',
+      'magnet radius 155px, orbs pulled faster (pull 145%)','magnet radius 200px, pull 170%, collect radius +14',
+      'magnet radius 260px, pull 200% — the field comes to you'],
+    beyond:'magnet radius +30px, pull +15%',
     apply:(s,g,lvl)=>{ s.magnetRadius=Math.max(s.magnetRadius,[0,80,115,155,200,260][Math.min(5,lvl)]+(lvl>5?(lvl-5)*30:0));
       s.magnetPull=Math.max(s.magnetPull||1,[0,1,1.15,1.45,1.7,2][Math.min(5,lvl)]+(lvl>5?(lvl-5)*0.15:0));
       if(lvl===2||lvl===4)s.collectRadius+=14; } },
@@ -534,11 +534,11 @@ const PASSIVES = [
   { id:'wildfire heart', name:'wildfire heart', kind:'passive', rarity:'mythic', family:'pyro',
     provides:['burn'], requires:{ effect:'burn', label:'burn source (e.g. ember orb)' },
     tags:{ element:'fire', effect:'burn', trigger:'on-hit' },
-    desc:'burn damage ×3 and burn spreads to nearby enemies.', visual:'firewall line itself smolders with triangle flames',
-    levels:['burn damage ×3, burn spreads to neighbors','burn ×1.8 more, spreads farther/faster',
+    desc:'burn damage 300% and burn spreads to nearby enemies.', visual:'firewall line itself smolders with triangle flames',
+    levels:['burn damage 300%, burn spreads to neighbors','burn +80% more, spreads farther/faster',
       'burning enemies move 25% slower','burning deaths pop for splash damage',
       'igniting an enemy instantly ignites its neighbors'],
-    beyond:'burn damage ×1.6',
+    beyond:'burn damage 160%',
     apply:(s,g,lvl)=>{ if(lvl===1){s.burnMul*=3;s.burnSpread=true;}
       else if(lvl===2){s.burnMul*=1.8;s.burnSpreadRadius*=1.6;s.burnSpreadRate*=1.8;}
       else if(lvl===3)s.burnSlow+=0.25; else if(lvl===4)s.wildfirePop=true;
@@ -792,7 +792,7 @@ const PASSIVES = [
 const ANOMALOUS = [
   { id:'rmrf', name:'rm -rf /', kind:'passive', rarity:'anomalous', family:'void',
     tags:{ element:'void', scaling:'damage', trigger:'periodic' }, curseCount:2,
-    desc:'damage ×2.2. delete everything, including parts of yourself.',
+    desc:'damage 220%. delete everything, including parts of yourself.',
     visual:'field edges glitch and tear; deleted glyphs rain',
     cursePool:[
       { id:'c-fw',    text:'curse: -30% firewall max hp', apply:(s,g)=>{ g.fwMax*=0.7; g.fw=Math.min(g.fw,g.fwMax); } },
@@ -802,10 +802,10 @@ const ANOMALOUS = [
       { id:'c-offline', text:'curse: a random orb goes offline for 5s every 30s', apply:s=>{ s.orbOffline=true; } },
       { id:'c-misaligned', text:'curse: misaligned barrel — shots deviate ±12° off center', apply:s=>{ s.aimDeviationDeg+=12; } },
     ],
-    levels:['damage ×2.2 (and the curses below)','damage ×1.5, cooldowns -15%',
-      'execute: enemies under 20% hp take +80%','damage ×1.6, orbs +1 hit, 10% bigger',
+    levels:['damage 220% (and the curses below)','damage 150%, cooldowns -15%',
+      'execute: enemies under 20% hp take +80%','damage 160%, orbs +1 hit, 10% bigger',
       'kills refund 0.2s of every cooldown'],
-    beyond:'damage ×1.4',
+    beyond:'damage 140%',
     apply:(s,g,lvl)=>{ if(lvl===1)s.dmgMul*=2.2; else if(lvl===2){s.dmgMul*=1.5;s.cdMul*=0.85;}
       else if(lvl===3)s.execute+=0.8; else if(lvl===4){s.dmgMul*=1.6;s.orbHitsBonus+=1;s.orbRadiusMul*=1.10;}
       else if(lvl===5)s.cdRefundOnKill+=0.2; else s.dmgMul*=1.4; } },
