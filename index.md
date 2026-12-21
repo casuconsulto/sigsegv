@@ -1,5 +1,7 @@
 # sigsegv — index
 
+what it is: glitch horde climbing a firewall. steer the launcher, bounce orbs through the horde, discover endings.
+
 agents: read this first. generated 2026-12-20 from deploy-budget registry + directory listing (casu doctor debt batch); edit freely, facts over prose.
 
 readme heading: sigsegv
