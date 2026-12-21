@@ -71,7 +71,7 @@
     <details class="home-fold">
       <summary>how to play</summary>
       <p class="how">pachinko: drag anywhere to steer the launcher. it auto-fires. orbs bounce off the horde — there are no pegs, the horde is the pegs. level up, pick 1 of 3, don't let them chew through the firewall.</p>
-      <p class="how">pool: press and drag back to pull the cue, release to strike. drag back close to where you pressed to cancel. the cue ball stays where it lands.</p>
+      <p class="how">pool: press and drag back to pull the cue, release to strike — even while the cue ball is still rolling. drag back close to where you pressed to cancel. balls lay exactly where they stop.</p>
     </details>
     <details class="home-fold">
       <summary>seeds + replays</summary>
@@ -101,18 +101,16 @@
     </div>
   </section>
 
+  <!-- pool hud (round 35): slim top strip only — no bottom bar over
+       the field. status chip + scrollable deck chips + edge buttons,
+       collapsible to status + toggle. field below stays fully visible. -->
   <div id="pool-controls" class="hidden" aria-label="pool controls">
     <div id="pool-status">pool</div>
     <div id="pool-deck" aria-label="rack deck order"></div>
-    <div class="pool-sliders">
-      <label>spin <span id="pool-spin-val">0%</span> <input id="pool-spin" type="range" min="-100" max="100" value="0"></label>
-    </div>
-    <div class="row pool-actions">
-      <button id="btn-pool-orb">↻ orb</button>
-      <button id="btn-pool-strike" class="big">⬢ strike</button>
-      <button id="btn-pool-home">home</button>
-    </div>
-    <p class="dim small">press + drag back to pull the cue · release to strike · drag back close to cancel · cue ball stays where it lands</p>
+    <button id="btn-pool-orb" aria-label="next orb">↻</button>
+    <button id="btn-pool-strike" aria-label="strike">⬢</button>
+    <button id="btn-pool-home" aria-label="home">⌂</button>
+    <button id="btn-pool-collapse" aria-label="collapse pool hud" aria-expanded="true">▾</button>
   </div>
 
   <section id="screen-pool-shop" class="screen hidden">

@@ -1118,3 +1118,105 @@ const TUNING_DEFAULTS = {
   barricadeKnockback: 155, barricadeStun: 0.26, // impact weight at the firewall (oz round 2)
   enemyCollision: 1, // prototype (oz 2026-12-19): enemies take physical space, walls + push chains. default ON so oz feels it; tuning toggle off = old overlap behavior, same-seed A/B
 };
+
+// ---------- per-mode translations (oz round 35) ----------
+// every orb/passive needs a translation per mode. pachinko is the
+// authored default (identity, unchanged). pool has no firewall, no
+// cooldown stream, no launcher, no xp orbs: firewall/armor effects
+// become moves/lives/currency, cooldown becomes strike speed, the
+// launcher is the cue ball. status: native = works as authored in
+// pool; translated = implemented mapping; partial = core works, a
+// named piece is a gap; gap = no pool effect yet, documented, never
+// silently pretending. gaps are the work list for future rounds.
+const MODE_TRANSLATIONS = {
+  pachinko: { default: 'identity — defs exactly as authored, unchanged' },
+  pool: {
+    defaults: {
+      firewall: 'no firewall: rack move budget + lives; out of moves with foes left = lose a life, retry rack',
+      armor: 'armor gain -> fractional currency; armor cap/block -> +moves per rack',
+      cooldown: 'no cooldown stream: cooldown reduction -> strike speed',
+      launcher: 'the cue ball; stillness/field effects center on it',
+      xpOrbs: 'xp is direct on pocket/kill; magnet -> pocket magnetism',
+      breach: 'rack fail/retry; on-breach effects fire on retry',
+      periodic: 'timers -> every-Nth-strike triggers',
+    },
+    orbs: {
+      pebble:     { status:'native', pool:'plain cue ball, bounces foes toward pockets' },
+      ember:      { status:'native', pool:'burn ticks once per move spent' },
+      seed:       { status:'partial', pool:'root-slow slows foe physics; sprouting gap' },
+      nullshard:  { status:'native', pool:'pierce = hitsLeft 99, deletes a line; armor partially ignored' },
+      aegis:      { status:'translated', pool:'armor per hit -> fractional ¤ per hit', effect:{ currencyPerHit:'armorPerHit/3' } },
+      venom:      { status:'native', pool:'venom ticks per move, bypasses foe armor' },
+      boomerang:  { status:'partial', pool:'curves back toward cue position while rolling; pierce both ways' },
+      siphon:     { status:'translated', pool:'vampire armor drain -> fractional ¤ from damage', effect:{ currencyFromDamage:'vampirePct*6%' } },
+      thornseed:  { status:'native', pool:'piercing root-slow lane' },
+      halo:       { status:'partial', pool:'cleanse on hit; holy pulse radius gap' },
+      umbra:      { status:'native', pool:'ghost passes through foes, curse stacks amplify' },
+      frostbite:  { status:'native', pool:'chill slows foe physics' },
+      glacier:    { status:'partial', pool:'chill on hit; carrying chill ring gap' },
+      boulder:    { status:'native', pool:'huge knockback launches light foes' },
+      shrapnel:   { status:'native', pool:'pierce + shreds foe armor' },
+      tesla:      { status:'native', pool:'chain arcs to nearby foes' },
+      gust:       { status:'native', pool:'fast shove toward pockets' },
+      chaosorb:   { status:'native', pool:'element rolls per hit' },
+      fireburst:  { status:'native', pool:'explosion burst ignites cluster' },
+      searingorb: { status:'partial', pool:'burn on hit; searing aura ring gap' },
+      lodestone:  { status:'native', pool:'drags foes toward the rolling ball — herd into pockets' },
+      sprout:     { status:'native', pool:'splits into persistent sprout balls on first hit' },
+    },
+    passives: {
+      sudo:          { status:'native', pool:'+damage' },
+      overclock:     { status:'translated', pool:'cooldown reduction -> strike speed (cap +35%)', effect:{ strikeSpeed:'1/cdMul capped' } },
+      entropy:       { status:'native', pool:'luck feeds shop/snack rarity' },
+      plating:       { status:'translated', pool:'armor cap -> +1 move per rack per level', effect:{ movesPerRack:'+lvl' } },
+      fortress:      { status:'partial', pool:'damage from armor cap native; held-armor conversion gap (no armor held)' },
+      thorns:        { status:'translated', pool:'on-breach retribution -> retry foes start 10% pre-damaged', effect:{ retryPreDamage:'10%' } },
+      rooted:        { status:'translated', pool:'stillness block -> +1 move per rack per level', effect:{ movesPerRack:'+lvl' } },
+      chainrxn:      { status:'gap', pool:'burning foes exploding on death not wired in pool yet' },
+      'searing area':{ status:'gap', pool:'every-ball searing aura + fire conversion not wired in pool yet' },
+      napalm:        { status:'gap', pool:'burning pool zones where balls expire not wired in pool yet' },
+      'deep roots':  { status:'partial', pool:'root-slow applies; strength multiplier gap' },
+      photosynthesis:{ status:'partial', pool:'+xp native; firewall regrow gap (no firewall)' },
+      canopy:        { status:'translated', pool:'armor cap -> +1 move per rack per level; regrow gap', effect:{ movesPerRack:'+lvl' } },
+      fang:          { status:'translated', pool:'vampire on all balls -> fractional ¤ from damage', effect:{ currencyFromDamage:'vampirePct*6%' } },
+      checksum:      { status:'gap', pool:'every-Nth-orb crit counter not wired in pool yet' },
+      echo:          { status:'translated', pool:'periodic ghost orb -> +volley ball every Nth strike', effect:{ everyNthStrike:'echoInterval' } },
+      gc:            { status:'partial', pool:'+xp native; xp-orb sweep gap (xp is direct)' },
+      attractor:     { status:'translated', pool:'xp magnet radius -> pocket magnetism radius', effect:{ pocketMagnet:'+35% of magnetRadius' } },
+      bloodpact:     { status:'translated', pool:'+damage native; -firewall max -> -1 move per rack per level', effect:{ movesPerRack:'-lvl' } },
+      rainbow:       { status:'native', pool:'damage per distinct element in deck/picks' },
+      monoculture:   { status:'native', pool:'damage per deepest element point' },
+      daemon:        { status:'translated', pool:'orbiting daemon -> null shard volley ball every 3rd strike', effect:{ everyNthStrike:3 } },
+      'wildfire heart':{ status:'partial', pool:'burn damage multiplier applies; burn spread gap' },
+      absolution:    { status:'translated', pool:'repair per kill -> fractional ¤ per kill', effect:{ currencyPerKill:0.25 } },
+      'blood tithe': { status:'partial', pool:'curse scaling + lifesteal-as-¤ via vampire path; contagion gap' },
+      fork:          { status:'gap', pool:'twin-cast extra orbs not wired in pool yet' },
+      repulsion:     { status:'translated', pool:'field around launcher -> field around cue ball pushes foes; knockback bonus native', effect:{ fieldCenter:'cue ball' } },
+      permafrost:    { status:'gap', pool:'chilled vulnerability/freeze not wired in pool yet' },
+      static:        { status:'partial', pool:'chain bonus jumps native; arc damage multiplier gap' },
+      seismic:       { status:'partial', pool:'foe-on-foe slam damage native; seismic multiplier gap' },
+      harvest:       { status:'gap', pool:'kill-count nova not wired in pool yet' },
+      backfire:      { status:'translated', pool:'on-breach blast -> retry foes start 15% pre-damaged', effect:{ retryPreDamage:'15%' } },
+      ascension:     { status:'gap', pool:'level-up burst/armor not wired in pool yet' },
+      meditation:    { status:'gap', pool:'stillness scaling not wired in pool yet (cue stillness unmeasured)' },
+      hexres:        { status:'gap', pool:'curse-stack resonance pulse not wired in pool yet' },
+      bloodlust:     { status:'native', pool:'damage scales with kills' },
+      longgame:      { status:'native', pool:'damage scales with pool run time' },
+      desperation:   { status:'translated', pool:'missing firewall hp -> missing moves fraction', effect:{ reads:'movesLeft/movesMax' } },
+      crowd:         { status:'native', pool:'damage per foe on table' },
+      attunement:    { status:'partial', pool:'element points read; status multiplier gap' },
+      loadeddice:    { status:'partial', pool:'skip sacrifice loads offers; pool snack skip pays ¤8 instead — dice gap' },
+    },
+    special: {
+      rmrf:     { status:'partial', pool:'damage native; self-deletion curses read pachinko state — audit per curse' },
+      techdebt: { status:'partial', pool:'secret positives compound; negatives read pachinko state — audit per negative' },
+      duck:     { status:'gap', pool:'secret duck line not translated to pool yet' },
+    },
+  },
+};
+function modeTranslation(mode, id){
+  if (mode==='pachinko') return { status:'native', pool:'as authored' };
+  const t = MODE_TRANSLATIONS[mode];
+  if (!t) return null;
+  return t.orbs?.[id] || t.passives?.[id] || t.special?.[id] || null;
+}

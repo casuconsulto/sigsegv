@@ -40,9 +40,15 @@ vm.runInContext(fs.readFileSync(path.join(root,'game.js'),'utf8'),sandbox,{filen
 const T=sandbox.__sigsegv;
 ok(!!T?.startPool,'pool hooks present');
 
-function settle(maxSteps=60*20){
+function settle(maxSteps=60*90){
+  // continuous play: run until table calm (or shop/levelup/end)
   const G=T.state(); let n=0;
-  while(G.pool.phase==='rolling' && n++<maxSteps) T.update(1/60);
+  while(n++<maxSteps){
+    if(G.pool.phase!=='play' || G.levelup || G.ended) break;
+    const calm=[...G.pool.balls,...G.enemies].every(o=>o.vx===0&&o.vy===0);
+    if(calm && n>5) break;
+    T.update(1/60);
+  }
   return n;
 }
 
@@ -50,7 +56,8 @@ function settle(maxSteps=60*20){
 {
   T.startPool(12345);
   const G=T.state(), P=G.pool;
-  ok(G.mode==='pool' && P.rack===1 && P.phase==='aim','pool starts rack 1 aiming');
+  ok(G.mode==='pool' && P.rack===1 && P.phase==='play','pool starts rack 1 in continuous play');
+  ok(P.lives===3 && P.movesLeft===P.movesMax && P.movesMax>=10,'move budget + lives, no firewall',`${P.movesLeft}/${P.movesMax}`);
   ok(G.enemies.length===10,'rack 1 triangular rack = 10 horde balls',G.enemies.length);
   ok(P.deck.join(',')==='pebble,ember' && P.currency===24,'starting deck + currency');
   const aim=T.poolAimLine();
@@ -58,7 +65,8 @@ function settle(maxSteps=60*20){
   drawn.length=0; T.render();
   const texts=drawn.map(d=>d.text);
   ok(texts.includes('×2')&&texts.includes('×3'),'pocket multipliers rendered ×2/×3');
-  ok(texts.some(t=>t.includes('firewall rail')),'firewall rail labeled');
+  ok(texts.some(t=>t.includes('moves')&&t.includes('lives')),'moves/lives rail labeled, no firewall');
+  ok(!texts.some(t=>t.includes('firewall')),'no firewall text in pool render');
 }
 
 // deterministic rack from seed
@@ -68,20 +76,23 @@ function settle(maxSteps=60*20){
   ok(a===b,'same seed = same rack layout/values');
 }
 
-// strike: volley rolls, settles, horde advances one step
+// strike: spends a move, balls persist where they stop (no snap)
 {
   T.startPool(12345);
   const G=T.state(), P=G.pool;
-  const before=G.enemies.map(e=>e.y);
-  P.aim=-Math.PI/2; P.power=0.35; P.spin=0.4;
-  ok(T.poolStrike()===true && P.phase==='rolling' && P.balls.length>=1,'strike launches volley');
+  const moves0=P.movesLeft;
+  P.aim=-Math.PI/2; P.power=0.35;
+  ok(T.poolStrike()===true && P.phase==='play' && P.balls.length>=1,'strike launches volley, play continues');
+  ok(P.movesLeft===moves0-1,'strike spends one move');
   settle();
-  ok(P.phase==='aim'||P.phase==='shop','shot settles to next move/shop',P.phase);
-  if(P.phase==='aim'){
-    const moved=G.enemies.some((e,i)=>before[i]!=null && e.y<before[i]-2);
-    ok(moved,'horde advanced toward firewall after the move');
-  } else ok(true,'rack cleared in one shot (advance moot)');
+  ok(P.phase==='play'||P.phase==='shop','table calms in play/shop',P.phase);
   ok(P.shots===1,'move economy: one shot spent');
+  if(P.phase==='play' && P.balls.length){
+    const pos=P.balls.map(b=>[b.x,b.y]);
+    for(let i=0;i<120;i++) T.update(1/60);
+    const same=P.balls.every((b,i)=>pos[i] && b.x===pos[i][0] && b.y===pos[i][1]);
+    ok(same,'stopped balls lay exactly where they stop, no snap over 2s');
+  } else ok(true,'balls pocketed/cleared (no-snap moot)');
 }
 
 // pocketing enemy kills + pays pocket-multiplied; damage kill pays flat
@@ -106,10 +117,10 @@ function settle(maxSteps=60*20){
   T.startPool(555);
   const G=T.state(), P=G.pool;
   const pk=T.poolPocketPos({fx:1,fy:0.5,mult:3,id:'mr',label:'×3'});
-  const body={x:pk.x-48,y:pk.y,vx:0,vy:0,r:10};
+  const body={x:pk.x-48,y:pk.y,vx:-60,vy:0,r:10}; // moving body: magnetism pulls
   T.poolPocketCheck(body,false);
-  ok(body.vx>0,'pocket magnetism pulls nearby body toward jaws',body.vx);
-  P.phase='aim'; P.aim=Math.atan2(pk.y-(760-178-54),pk.x-210); // rough, direct check below instead
+  ok(body.vx>-60,'pocket magnetism pulls moving body toward jaws',body.vx);
+  P.phase='play';
   const ball={def:T.findDef('pebble'),x:pk.x,y:pk.y,vx:0,vy:0,r:9,pocketed:false,dead:false};
   const cur=P.currency;
   T.poolPocketCheck(ball,true);
@@ -122,7 +133,7 @@ function settle(maxSteps=60*20){
   const G=T.state(), P=G.pool;
   for(const en of [...G.enemies]) T.poolDefeatEnemy(en,'damage',null);
   G.enemies=[];
-  T.poolSettleShot();
+  for(let i=0;i<90 && P.phase==='play' && !G.levelup;i++) T.update(1/60);
   // levelup snack may interpose; resolve it via skip path state
   if(G.levelup){ G.pendingLevelups=0; G.levelup=false; T.poolOpenShop(); }
   ok(P.phase==='shop' && Array.isArray(P.shop)&&P.shop.length>=6,'rack clear opens shop with items');
@@ -189,23 +200,23 @@ function settle(maxSteps=60*20){
   ok(T.poolCueDragStart(210,600)===true && !!P.cueDrag,'press down starts cue drag');
   T.poolCueDragMove(214,612);
   ok(P.cueDrag.cancel===true,'drag close to press point = cancel zone');
-  ok(T.poolCueDragEnd()==='cancel' && P.phase==='aim' && P.shots===0,
+  ok(T.poolCueDragEnd()==='cancel' && P.phase==='play' && P.shots===0,
     'release in cancel zone cancels shot, no move spent');
   // drag back (down) fires up; power scales with pull
-  T.poolCueDragStart(210,520); T.poolCueDragMove(210,720);
-  ok(Math.abs(P.aim+Math.PI/2)<0.01,'pull back down aims up',P.aim);
-  ok(P.power>0.8,'long pull = high power %',P.power);
+  T.poolCueDragStart(210,520); T.poolCueDragMove(270,680);
+  ok(P.aim<-Math.PI/2 && P.aim>-Math.PI,'pull back down-right aims up-left',P.aim);
+  ok(P.power>0.6,'long pull = high power %',P.power);
   drawn.length=0; T.render();
   ok(drawn.some(d=>/power \d+%/.test(d.text)),'power shown as percentage while aiming');
-  ok(T.poolCueDragEnd()==='fire' && P.phase==='rolling','release past cancel zone strikes');
+  ok(T.poolCueDragEnd()==='fire' && P.phase==='play','release past cancel zone strikes');
   ok(P.balls[0].isCue===true,'first volley ball is the cue ball');
   settle();
-  if(P.phase==='aim'){
+  if(P.phase==='play'){
     const cue1=T.poolCuePos();
     ok(Math.hypot(cue1.x-cue0.x,cue1.y-cue0.y)>20,
       'cue ball remains where it lands, no reset to center',JSON.stringify(cue1));
     // next shot starts from landed position
-    const before={...cue1}; P.aim=-Math.PI/2; P.power=0.2; P.spin=0;
+    const before={...cue1}; P.aim=-Math.PI/2; P.power=0.2;
     T.poolStrike();
     ok(Math.abs(P.balls[0].x-before.x)<19 && Math.abs(P.balls[0].y-before.y)<1,
       'next shot struck from landed cue position');
@@ -230,6 +241,105 @@ function settle(maxSteps=60*20){
   ok(css.includes('#screen-start') && css.includes('overflow-y:auto') &&
      css.includes('max-width:420px'),'home mobile-first scroll, capped width (390px safe)');
   ok(!html.includes('pool-power'),'pool power slider gone (drag sets power)');
+}
+
+// round 35: no bottom bar, strike moving cue, no spin, moves/lives,
+// light foes, modeTranslations
+{
+  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+  const css=fs.readFileSync(path.join(root,'style.css'),'utf8');
+  const game=fs.readFileSync(path.join(root,'game.js'),'utf8');
+  ok(!html.includes('pool-spin') && !html.includes('pool-sliders'),'spin control removed from pool hud');
+  ok(html.includes('btn-pool-collapse'),'pool hud collapsible');
+  const controlsCss=css.slice(css.indexOf('#pool-controls {'),css.indexOf('#pool-status'));
+  ok(controlsCss.includes('top:') && !controlsCss.includes('bottom:'),
+    'pool hud is a top strip, no bottom bar over the field',controlsCss);
+  ok(!/P\.spin|pool-spin|english wax/.test(game),'spin mechanic removed from game code');
+  T.startPool(1357);
+  const t=T.poolTable();
+  ok(t.bottom>=700,'table runs to bottom edge, field fully visible',t.bottom);
+}
+{
+  // ultrapool: line up + strike while cue still moving; preview tracks
+  T.startPool(2468);
+  const G=T.state(), P=G.pool;
+  P.aim=-Math.PI/2; P.power=0.9;
+  T.poolStrike();
+  for(let i=0;i<12;i++) T.update(1/60);
+  const cue=T.poolLiveCue();
+  ok(!!cue && Math.hypot(cue.vx,cue.vy)>80,'cue still rolling after strike',cue&&Math.hypot(cue.vx,cue.vy));
+  const aim1={cue:{...T.poolAimLine().cue}};
+  ok(T.poolCueDragStart(200,600)===true,'drag starts while balls moving');
+  T.poolCueDragMove(200,760);
+  for(let i=0;i<10;i++) T.update(1/60);
+  const aim2=T.poolAimLine();
+  ok(Math.hypot(aim2.cue.x-aim1.cue.x,aim2.cue.y-aim1.cue.y)>5,
+    'preview line tracks the moving cue ball');
+  const moves0=P.movesLeft, shots0=P.shots;
+  ok(T.poolCueDragEnd()==='fire' && P.shots===shots0+1 && P.movesLeft===moves0-1,
+    'strike while moving counts as a move');
+  settle();
+}
+{
+  // moves run out with foes left: life lost, rack retries; lives out = end
+  T.startPool(9753);
+  const G=T.state(), P=G.pool;
+  P.movesLeft=1; P.aim=Math.PI/2; P.power=0.15; // weak shot down, foes remain
+  T.poolStrike();
+  ok(T.poolStrike()===false,'no strike with zero moves left');
+  settle();
+  for(let i=0;i<30 && P.fails===0;i++) T.update(1/60);
+  ok(P.fails===1 && P.lives===2 && P.rack===1 && G.enemies.length===10 && P.movesLeft===P.movesMax,
+    'out of moves: life lost, rack retries with moves refilled',
+    `fails${P.fails} lives${P.lives} foes${G.enemies.length} moves${P.movesLeft}/${P.movesMax}`);
+  P.lives=1; P.movesLeft=0;
+  for(const b of P.balls){b.vx=0;b.vy=0;} for(const e of G.enemies){e.vx=0;e.vy=0;}
+  T.update(1/60);
+  ok(G.ended===true && P.phase==='over','last life lost ends the pool run');
+}
+{
+  // foe mass: cue retains pool feel, energy never created
+  const M=T.poolMass;
+  ok(M.foe<M.ball && M.elite<=M.ball && M.boss>M.ball,'foes lighter than cue, boss heavy',JSON.stringify(M));
+  const cue={x:100,y:100,vx:600,vy:0,r:10,mass:M.ball};
+  const foe={x:118,y:100,vx:0,vy:0,r:14,mass:M.foe};
+  const ke0=0.5*M.ball*600*600;
+  T.poolCollide(cue,foe,1/60);
+  const ke1=0.5*M.ball*(cue.vx**2+cue.vy**2)+0.5*M.foe*(foe.vx**2+foe.vy**2);
+  ok(cue.vx>600*0.3,'cue retains >30% speed head-on (was ~-10%)',cue.vx);
+  ok(foe.vx>600,'light foe launches faster than incoming cue',foe.vx);
+  ok(ke1<ke0 && ke1>ke0*0.5,'collision dissipates, never creates energy',`${ke0}->${Math.round(ke1)}`);
+  const cue2={x:100,y:100,vx:424,vy:-424,r:10,mass:M.ball};
+  const foe2={x:114,y:86,vx:0,vy:0,r:14,mass:M.elite};
+  const keA=0.5*M.ball*(424**2+424**2);
+  T.poolCollide(cue2,foe2,1/60);
+  const keB=0.5*M.ball*(cue2.vx**2+cue2.vy**2)+0.5*M.elite*(foe2.vx**2+foe2.vy**2);
+  ok(keB<=keA,'angled elite collision creates no energy',`${Math.round(keA)}->${Math.round(keB)}`);
+}
+{
+  // modeTranslations: every orb/passive covered, pachinko identity
+  const MT=T.modeTranslations;
+  ok(!!MT && !!MT.pool && !!MT.pachinko,'modeTranslations table present');
+  const missing=[...T.data.ORBS,...T.data.PASSIVES]
+    .filter(d=>!T.modeTranslation('pool',d.id)).map(d=>d.id);
+  ok(missing.length===0,'every orb+passive has a pool translation',missing.join(','));
+  const statuses=new Set([...T.data.ORBS,...T.data.PASSIVES]
+    .map(d=>T.modeTranslation('pool',d.id).status));
+  ok([...statuses].every(x=>['native','translated','partial','gap'].includes(x)),
+    'translation statuses are native/translated/partial/gap',[...statuses].join(','));
+  ok(T.modeTranslation('pool','aegis').status==='translated' &&
+     T.modeTranslation('pool','plating').effect.movesPerRack,
+     'firewall/armor effects translate to currency/moves');
+  const gaps=[...T.data.ORBS,...T.data.PASSIVES]
+    .filter(d=>['gap','partial'].includes(T.modeTranslation('pool',d.id).status));
+  ok(gaps.length>0,'gaps documented, not hidden',gaps.map(d=>d.id).join(','));
+  // plating actually grants moves; bloodpact takes them
+  T.startPool(1122);
+  const G=T.state(), P=G.pool, base=P.movesMax;
+  G.picks.push({id:'plating',lvl:2,curses:[]});
+  ok(T.poolMovesForRack(1,10)===base+2,'plating translation: +moves per rack');
+  G.picks.push({id:'bloodpact',lvl:1,curses:[]});
+  ok(T.poolMovesForRack(1,10)===base+1,'bloodpact translation: -move tradeoff');
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);
