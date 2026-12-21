@@ -652,3 +652,11 @@ oz: "POOL PROTOTYPE." Ultrapool is the reference implementation for pool mechani
 - **pegs on trial**: pachinko pegs as pool obstacles kept for now — oz: "kinda neat, makes it a little harder, not sure how i feel about that yet." verdict pending; removal is trivial if he lands no.
 - verified headless: `tools/test-pool.js` 95/95 (strike speeds, friction settle times, rack sequence 3/6/10/15/21/28, touch diagram cancel-X/power render, deflection geometry incl. perpendicularity + dead-stop + rail/peg reflection, auto-aim clears rack 1 in budget across 5 seeds); visuals 79/79, offer-layout, fusion 14/14, xp-fusion-bubble 25/25, audit 26/26 green. sw cache `sigsegv-v38-pool-table-feel`.
 - owed: oz phone verdict — strike force/table feel, touch diagram readability under finger, preview usefulness, rack pacing, pegs yes/no.
+
+## round 37 — pool economy: escrow + combo pay cap (2026-12-21, oz)
+
+- **escrow until clear**: all rack earnings (pockets, damage kills, cue pocket, peg breaks, fractional translation currency, snack-skip ¤8) land in escrow during the attempt, shown in the hud as `(+¤N escrow)` and in floating text. clearing banks escrow + clear bonus; failing forfeits the whole escrow (fractional currency resets to rack-start) — retrying keeps nothing, so failing on purpose is no longer a farm. banked currency/xp/deck/passives still kept on retry.
+- **combo pay cap**: combo contributes +25% per step to pocket/kill pay, capped at 200% (`POOL_COMBO_PAY_CAP = 2`). combo ×30 paid 825% before, pays 200% now. combo counter/score thresholds unchanged in shape.
+- **prices untouched** per oz. naive auto-aim sim (6 seeds, buys nothing, dismisses snacks): rack 1 banked ¤46–105 vs shop ¤10–33; rack 2 ¤125–362 (one run ended, ¤0 kept from failed racks — farm dead); rack 3 ¤337–999 vs shop ¤10–36, down from ¤1,290–1,730 pre-tune. still hot by rack 3 — foe value / price scaling is the next lever if oz's phone verdict agrees.
+- verified headless: `tools/test-pool.js` 102/102 (escrow hold/forfeit/bank, fractional reset, combo cap at ×30 and under cap); visuals 79/79, offer-layout, fusion 14/14, xp-fusion-bubble 25/25, audit 26/26 green. sw cache `sigsegv-v39-pool-escrow`.
+- owed: oz phone verdict — escrow feel (does forfeiting sting right), currency rates vs shop.

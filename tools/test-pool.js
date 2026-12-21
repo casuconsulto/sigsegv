@@ -104,10 +104,10 @@ function settle(maxSteps=60*90){
   const cur0=P.currency, val=en.value;
   T.poolPocketCheck(en,false);
   ok(en.dead && P.pocketed===1,'pocketing horde ball kills it');
-  ok(P.currency>cur0+val,'pocket pays currency × pocket multiplier',`${cur0}->${P.currency} val=${val}`);
-  const en2=G.enemies.find(e=>!e.dead); const cur1=P.currency;
+  ok(P.currency===cur0 && P.escrow>val,'pocket pays escrow × pocket multiplier, banked only on clear',`cur=${P.currency} escrow=${P.escrow} val=${val}`);
+  const en2=G.enemies.find(e=>!e.dead); const esc1=P.escrow;
   T.poolDamageEnemy(en2,99999,'neutral',null);
-  ok(en2.dead && P.killed===1 && P.currency>cur1,'damage defeat also pays currency',`${cur1}->${P.currency}`);
+  ok(en2.dead && P.killed===1 && P.escrow>esc1 && P.currency===cur0,'damage defeat also pays escrow',`escrow ${esc1}->${P.escrow}`);
   const types=T.sessionLog().entries.map(e=>e.type);
   ok(types.includes('pool-defeat')&&types.includes('pool-pay'),'session log records defeats + payments');
 }
@@ -122,9 +122,9 @@ function settle(maxSteps=60*90){
   ok(body.vx>-60,'pocket magnetism pulls moving body toward jaws',body.vx);
   P.phase='play';
   const ball={def:T.findDef('pebble'),x:pk.x,y:pk.y,vx:0,vy:0,r:9,pocketed:false,dead:false};
-  const cur=P.currency;
+  const cur=P.currency, esc=P.escrow;
   T.poolPocketCheck(ball,true);
-  ok(ball.pocketed && P.currency>cur,'cue ball pocket pays currency');
+  ok(ball.pocketed && P.escrow>esc && P.currency===cur,'cue ball pocket pays escrow');
 }
 
 // rack clear -> shop -> buy ball -> next rack escalates; boss rack 5
@@ -435,6 +435,42 @@ function settle(maxSteps=60*90){
     if(!G.enemies.length || P.phase==='shop') clears++;
   }
   ok(clears>=4,'auto-aim clears small rack 1 within move budget (5 seeds)',`clears${clears} shots${shots.join(',')}`);
+}
+
+// round 37: escrow until clear (no fail farm) + combo pay cap
+{
+  // fail forfeits escrow + fractional currency; banked untouched
+  T.startPool(60637);
+  const G=T.state(), P=G.pool;
+  const en=G.enemies[0]; T.poolDefeatEnemy(en,'damage',null);
+  ok(P.escrow>0 && P.currency===24,'earnings sit in escrow during attempt',`escrow=${P.escrow}`);
+  P.fracCurrency=0.9;
+  P.lives=3; T.poolRackFailed();
+  ok(P.escrow===0 && P.currency===24 && P.earned===0 && P.fracCurrency===P.rackStartFrac,
+    'failed attempt forfeits escrow, keeps nothing (farm dead)',
+    `escrow=${P.escrow} cur=${P.currency} earned=${P.earned}`);
+  ok(T.sessionLog().entries.some(e=>e.type==='pool-rack-failed'&&e.escrowForfeited>0),
+    'forfeited escrow logged');
+  // clear banks escrow + bonus
+  T.startPool(60638);
+  const G2=T.state(), P2=G2.pool;
+  for(const e of [...G2.enemies]) T.poolDefeatEnemy(e,'damage',null);
+  const esc=P2.escrow; G2.enemies=[]; G2.pendingLevelups=0;
+  for(let i=0;i<90 && P2.phase==='play';i++) T.update(1/60);
+  ok(P2.phase==='shop' && P2.escrow===0 && P2.currency>=24+esc && P2.earned>=esc,
+    'rack clear banks escrow + clear bonus',`esc=${esc} cur=${P2.currency} earned=${P2.earned}`);
+  ok(T.sessionLog().entries.some(e=>e.type==='pool-rack-clear'&&e.escrowBanked===esc),
+    'banked escrow logged');
+}
+{
+  // combo pay contribution capped at 200%
+  T.startPool(60639);
+  const G=T.state(), P=G.pool;
+  let mul=0; for(let i=0;i<30;i++) mul=T.poolComboBump(0,0,'test');
+  ok(P.combo===30 && mul===2,'combo x30 pays capped 200%, not 825%',mul);
+  T.startPool(60640); const P2=T.state().pool;
+  let m2=0; for(let i=0;i<3;i++) m2=T.poolComboBump(0,0,'test');
+  ok(m2===1.5,'small combo still pays +25%/step under cap',m2);
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);

@@ -4911,6 +4911,7 @@ const POOL_POCKETS = [
 // kept ~-10% speed (rebound, ~99% KE gone), a wall not a pool ball.
 // lighter foes: cue keeps ~36% head-on, foe launches at ~128% cue speed.
 const POOL_MASS = { ball:1, foe:0.5, elite:0.95, boss:2.4 };
+const POOL_COMBO_PAY_CAP = 2; // combo contributes at most 200% to pocket/kill pay
 // table feel (oz round 36): was floaty — exponential friction
 // (keep=0.42^dt) meant fast-then-creep, max strike 950px/s. now a
 // harder strike (max ~1320px/s) + pool-table friction: mostly
@@ -4973,9 +4974,22 @@ function poolAdjacency(){
 function poolCurrencyMul(){ return (G.pool.buffs.greed ? 1.5 : 1) * poolAdjacency().mul; }
 function poolPay(amount, x, y, why){
   const paid = Math.max(1, Math.round(amount * poolCurrencyMul()));
-  G.pool.currency += paid; G.pool.earned += paid;
-  addText(x, y, `+¤${paid} ${why}`, '#ffd24d', paid>=20, true);
-  slog('pool-pay', { amount:paid, why, currency:G.pool.currency });
+  return poolPayRaw(paid, x, y, why);
+}
+function poolPayRaw(paid, x, y, why){
+  // escrow (oz round 37): rack earnings are held until the rack
+  // clears. a failed attempt forfeits its escrow — retrying keeps
+  // nothing, so failing on purpose is not a farm. clear banks it.
+  const P = G.pool;
+  if (P.phase==='play'){
+    P.escrow = (P.escrow||0) + paid;
+    addText(x, y, `+¤${paid} escrow ${why}`, '#ffd24d', paid>=20, true);
+    slog('pool-pay', { amount:paid, why, escrow:P.escrow, currency:P.currency });
+  } else {
+    P.currency += paid; P.earned += paid;
+    addText(x, y, `+¤${paid} ${why}`, '#ffd24d', paid>=20, true);
+    slog('pool-pay', { amount:paid, why, currency:P.currency });
+  }
   return paid;
 }
 function poolPayFrac(amount, x, y, why){
@@ -5088,7 +5102,7 @@ function startPool(seed){
   G.orbsOwned = { pebble:1, ember:1 };
   G.picks = [];
   G.pool = {
-    rack:0, currency:24, earned:0, score:0, rackScore:0, shots:0, rackShots:0,
+    rack:0, currency:24, earned:0, escrow:0, rackStartFrac:0, score:0, rackScore:0, shots:0, rackShots:0,
     deck:['pebble','ember'], selected:0, phase:'play', // play|shop|over (round 35: aim+rolling unified)
     aim:-Math.PI/2, power:0.62, balls:[], pegs:[], buffs:{},
     cue:null, cueDrag:null, // cue ball persists where it lands (oz); live cue is a ball in P.balls
@@ -5103,12 +5117,13 @@ function startPool(seed){
   hideScreens(); $('hud').classList.remove('hidden');
   $('pool-controls').classList.remove('hidden');
   poolNextRack();
-  banner('pool: clear the rack within your moves. pockets + kills pay ¤.');
+  banner('pool: clear the rack within your moves. pockets + kills pay ¤ into escrow — clear banks it.');
   updateHud();
 }
 function poolNextRack(){
   const P = G.pool;
   P.rack++; P.rackScore = 0; P.rackShots = 0; P.balls = []; P.combo = 0;
+  P.escrow = 0; P.rackStartFrac = P.fracCurrency; // fresh attempt, empty escrow
   P.cue = null; P.cueDrag = null; // fresh rack re-spots the cue ball
   P.clearTimer = null;
   P.phase = 'play'; P.shop = null; P.cocktailFirst = null;
@@ -5285,7 +5300,9 @@ function poolComboBump(x, y, why){
   P.combo++; P.shotCombo++; P.comboBest = Math.max(P.comboBest, P.combo);
   G.combo = P.combo; G.comboBest = Math.max(G.comboBest||0, P.combo);
   if (P.combo>=3) addText(x, y-24, `✳ combo ×${P.combo} ${why}`, '#ffd24d', P.combo>=6, true);
-  return 1 + Math.max(0,P.combo-1)*0.25;
+  // combo pay cap (oz round 37): +25% per combo step, capped at
+  // 200% — combo x pocket x chain was the exploding multiplier.
+  return Math.min(POOL_COMBO_PAY_CAP, 1 + Math.max(0,P.combo-1)*0.25);
 }
 function poolNeighborBonus(en){
   // rack placement: same-affinity neighbors still standing pay a chain bonus
@@ -5618,14 +5635,17 @@ function poolCheckTransitions(dt){
 function poolRackFailed(){
   const P = G.pool;
   P.fails++; P.lives--;
+  const forfeited = P.escrow||0;
+  P.escrow = 0; P.fracCurrency = P.rackStartFrac||0; // attempt earns nothing
   slog('pool-rack-failed', { rack:P.rack, foesLeft:G.enemies.length,
-    lives:P.lives, fails:P.fails, currency:P.currency });
+    lives:P.lives, fails:P.fails, currency:P.currency, escrowForfeited:forfeited });
   if (P.lives<=0){ poolEnd(false); return; }
   // retry the same rack: foes/pegs reset, moves refill, balls re-spot.
-  // currency/xp/deck/passives kept; rack score resets (no score farm).
+  // banked currency/xp/deck/passives kept; this attempt's escrow is
+  // forfeited and rack score resets (no currency or score farm).
   // thorns/backfire translation: on-breach retribution -> retry foes
   // start pre-damaged.
-  banner(`out of moves — life lost, rack ${P.rack} retries (${P.lives} ${P.lives===1?'life':'lives'} left)`);
+  banner(`out of moves — life lost, ¤${forfeited} escrow forfeited, rack ${P.rack} retries (${P.lives} ${P.lives===1?'life':'lives'} left)`);
   sfx('hit','fire');
   P.balls = []; P.cue = null; P.cueDrag = null; P.combo = 0;
   P.rackScore = 0; P.rackShots = 0; P.clearTimer = null;
@@ -5641,13 +5661,15 @@ function poolRackFailed(){
 function poolRackCleared(){
   const P = G.pool;
   const bonus = 10 + P.rack*4 + Math.max(0, 8-P.rackShots)*2;
-  P.currency += bonus; P.earned += bonus;
+  const banked = P.escrow||0; P.escrow = 0;
+  P.currency += banked + bonus; P.earned += banked + bonus;
   poolScore(150+P.rack*50, W/2, poolTable().top+70, 'rack clear');
   slog('pool-rack-clear', { rack:P.rack, shots:P.rackShots, bonus,
-    currency:P.currency, score:P.score });
-  banner(`rack ${P.rack} cleared — +¤${bonus} clear bonus`);
+    escrowBanked:banked, currency:P.currency, score:P.score });
+  banner(`rack ${P.rack} cleared — ¤${banked} escrow banked + ¤${bonus} clear bonus`);
   sfx('level');
   P.buffs = {}; // shop power-ups last one rack
+  P.phase = 'shop'; // attempt over: later pay (snack skip) is banked, not escrow
   if (G.pendingLevelups>0){ G.pendingLevelups--; poolOpenLevelup(true); return; }
   poolOpenShop();
 }
@@ -5704,7 +5726,8 @@ function poolOpenLevelup(thenShop){
   $('btn-skip').textContent = 'skip → +¤8';
   $('btn-skip').disabled = false;
   $('btn-skip').onclick = () => {
-    G.pool.currency += 8; slog('pool-snack-skip', { currency:G.pool.currency });
+    poolPayRaw(8, W/2, poolTable().top+90, 'snack skip');
+    slog('pool-snack-skip', { currency:G.pool.currency, escrow:G.pool.escrow||0 });
     poolFinishLevelup();
   };
   show('screen-levelup');
@@ -5952,7 +5975,7 @@ function poolSyncControls(){
   const P = G?.pool; if (!P) return;
   const def = poolSelectedDef();
   $('pool-status').textContent =
-    `rack ${P.rack}${P.rack%5===0?' ☠':''} · moves ${P.movesLeft} · ¤${P.currency} · ` +
+    `rack ${P.rack}${P.rack%5===0?' ☠':''} · moves ${P.movesLeft} · ¤${P.currency}${P.escrow?` (+¤${P.escrow} escrow)`:''} · ` +
     `${def?def.name+' lv'+(G.orbsOwned[def.id]||1):'no orb'}`;
   $('pool-deck').innerHTML = poolDeckChipsHTML(true, true);
   $('pool-deck').querySelectorAll('[data-pool-deck]').forEach(btn=>{
@@ -6993,4 +7016,5 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   poolAdjacency, poolAimLine, poolRackLayout, renderPool, poolSyncControls,
   poolCuePos, poolCueDragStart, poolCueDragMove, poolCueDragEnd, poolTouchDiagram,
   poolStrikeSpeed, poolPhysics:POOL_PHYSICS, poolRollFriction, pct,
-  modeTranslations:MODE_TRANSLATIONS, modeTranslation, poolMass:POOL_MASS };
+  modeTranslations:MODE_TRANSLATIONS, modeTranslation, poolMass:POOL_MASS,
+  poolComboBump, poolComboPayCap:POOL_COMBO_PAY_CAP, poolRackCleared };
