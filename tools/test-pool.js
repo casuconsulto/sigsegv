@@ -171,16 +171,21 @@ function settle(maxSteps=60*90){
   ok(P.currency===82,'cocktail cost paid');
 }
 
-// adjacency placement synergy
+// adjacency placement synergy (round 39: physical, not deck order)
 {
   T.startPool(222);
   const G=T.state(), P=G.pool;
   G.orbsOwned={ember:1,fireburst:1,pebble:1};
-  P.deck=['ember','fireburst','pebble'];
+  P.deck=['ember','fireburst','pebble']; P.rack=1; T.poolNextRack();
+  ok(P.phase==='place','rack 2 opens in placement phase');
   const adj=T.poolAdjacency();
-  ok(adj.mul>1.1,'same-family adjacent deck placement synergizes',adj.mul);
-  P.deck=['ember','pebble','fireburst'];
-  ok(T.poolAdjacency().mul<adj.mul,'reordering deck changes adjacency bonus');
+  ok(adj.mul>1.1 && adj.links.length>=2,'same-family balls placed near each other synergize',adj.mul);
+  // drag one ball far away: adjacency drops live
+  const far=P.rackBalls[2], t=T.poolTable();
+  far.x=t.left+40; far.y=t.bottom-90;
+  ok(T.poolAdjacency().mul<adj.mul,'moving a ball away drops adjacency live');
+  far.x=P.rackBalls[0].x+42; far.y=P.rackBalls[0].y;
+  ok(T.poolAdjacency().mul>1.05,'moving it back restores adjacency');
 }
 
 // in-round xp levelup offers passives (snacks) only
@@ -297,6 +302,8 @@ function settle(maxSteps=60*90){
   ok(P.fails===1 && P.lives===2 && P.rack===1 && P.rackBalls.length===3 && P.movesLeft===P.movesMax,
     'out of moves: life lost, rack retries with moves refilled',
     `fails${P.fails} lives${P.lives} rack${P.rackBalls.length} moves${P.movesLeft}/${P.movesMax}`);
+  ok(P.phase==='place','retry goes through placement again');
+  ok(T.poolConfirmPlacement()===true && P.phase==='play','confirm placement starts retry');
   P.lives=1; P.movesLeft=0;
   for(const b of [...P.balls,...P.rackBalls]){b.vx=0;b.vy=0;} for(const e of G.enemies){e.vx=0;e.vy=0;}
   T.update(1/60);
@@ -538,6 +545,77 @@ function settle(maxSteps=60*90){
   T.poolPocketRackBall(P2.rackBalls.find(b=>b.def.id==='nullshard'),
     T.poolPocketPos({fx:1,fy:0,mult:2,id:'tr',label:'×2'}));
   ok(P2.rackBalls.some(b=>b.def.id==='nullshard'&&!b.dead),'void ball respawns once after pocket');
+}
+
+// round 39: rack placement after first rack (oz)
+{
+  // first rack auto-places and starts immediately
+  T.startPool(39039);
+  const G=T.state(), P=G.pool;
+  ok(P.rack===1 && P.phase==='play','first rack auto-places, no placement phase');
+  ok(T.sessionLog().entries.some(e=>e.type==='pool-trigger'&&e.trigger==='spawn'),
+    'first rack spawn triggers fire immediately');
+  // clear -> shop -> next is placement, spawn triggers wait for confirm
+  for(const rb of [...P.rackBalls]) T.poolPocketRackBall(rb,T.poolPocketPos({fx:1,fy:0.5,mult:3,id:'mr',label:'×3'}));
+  P.rackScore=Math.max(P.rackScore,P.scoreTarget); G.pendingLevelups=0;
+  for(let i=0;i<90 && P.phase==='play';i++) T.update(1/60);
+  if(G.levelup){G.levelup=false;G.pendingLevelups=0;T.poolOpenShop();}
+  ok(P.phase==='shop','rack 1 clear opens shop');
+  const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+  ok(html.includes('btn-pool-auto-place')&&html.includes('btn-pool-confirm-place'),
+    'placement auto/start controls exist');
+  const spawnsBefore=T.sessionLog().entries.filter(e=>e.type==='pool-trigger'&&e.trigger==='spawn').length;
+  T.poolNextRack();
+  ok(P.rack===2 && P.phase==='place','rack 2 starts in placement phase');
+  ok(T.sessionLog().entries.filter(e=>e.type==='pool-trigger'&&e.trigger==='spawn').length===spawnsBefore,
+    'spawn triggers do not fire during placement');
+  ok(T.poolStrike()===false && P.shots===0,'cannot strike during placement');
+  ok(P.rackBalls.every(b=>T.poolPlacementValidity(b).ok),'auto-place default is valid everywhere');
+  // drag a ball anywhere valid on the table
+  const t=T.poolTable(), ball=P.rackBalls[0];
+  const start={x:ball.x,y:ball.y};
+  ok(T.poolPlacementDragStart(ball.x,ball.y)===true,'press on rack ball starts placement drag');
+  T.poolPlacementDragMove(t.left+70,t.top+t.h*0.72);
+  ok(Math.hypot(ball.x-start.x,ball.y-start.y)>80,'ball drags anywhere on table',
+    `${start.x},${start.y} -> ${ball.x},${ball.y}`);
+  drawn.length=0; T.render();
+  ok(drawn.some(d=>d.text.includes('drag balls anywhere')&&d.text.includes('adjacency')),
+    'placement instructions + live adjacency rendered');
+  ok(T.poolPlacementDragEnd()==='placed','valid drop places the ball');
+  const placed={x:ball.x,y:ball.y};
+  // invalid drop (into a pocket) reverts with reason
+  const pk=T.poolPocketPos({fx:0,fy:0,mult:2,id:'tl',label:'×2'});
+  T.poolPlacementDragStart(ball.x,ball.y);
+  T.poolPlacementDragMove(pk.x,pk.y);
+  ok(P.placementDrag.valid===false && P.placementDrag.reason==='in a pocket',
+    'pocket placement flagged invalid live');
+  drawn.length=0; T.render();
+  ok(drawn.some(d=>d.text.includes('✕ in a pocket')),'invalid spot shows red X + reason');
+  ok(T.poolPlacementDragEnd()==='invalid' && ball.x===placed.x && ball.y===placed.y,
+    'invalid drop reverts to previous spot');
+  // auto-place resets to the default triangle
+  ok(T.poolAutoPlace()===true && Math.hypot(ball.x-placed.x,ball.y-placed.y)>40,
+    'auto-place resets arrangement');
+  ok(P.rackBalls.every(b=>T.poolPlacementValidity(b).ok),'auto-place valid after reset');
+  // confirm: adjacency freezes, spawn triggers fire, positions persist
+  const adjBefore=T.poolAdjacency().mul;
+  const positions=P.rackBalls.map(b=>[b.x,b.y]);
+  ok(T.poolConfirmPlacement()===true && P.phase==='play','confirm starts the rack');
+  ok(T.sessionLog().entries.filter(e=>e.type==='pool-trigger'&&e.trigger==='spawn').length>spawnsBefore,
+    'spawn triggers fire on confirm');
+  ok(Math.abs(T.poolAdjacency().mul-adjBefore)<1e-9,'adjacency frozen at confirm value');
+  P.rackBalls.forEach((b,i)=>{ b.x+=120; b.y+=80; });
+  ok(Math.abs(T.poolAdjacency().mul-adjBefore)<1e-9,
+    'adjacency stays frozen while balls move in play');
+  P.rackBalls.forEach((b,i)=>{ b.x=positions[i][0]; b.y=positions[i][1]; });
+  ok(T.sessionLog().entries.some(e=>e.type==='pool-placement-confirm'&&e.rack===2),
+    'placement confirm logged with positions');
+  // shop copy joins placement next rack; boss rack also places first
+  P.rack=4; T.poolNextRack();
+  ok(P.rack===5 && P.phase==='place' && G.enemies.some(e=>e.boss),
+    'boss rack also goes through placement');
+  ok(P.rackBalls.every(b=>T.poolPlacementValidity(b).ok),
+    'boss rack auto-place avoids the boss barricade');
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);

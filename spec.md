@@ -674,3 +674,15 @@ oz: preview/reticle still showed after firing; preview should be longer, fixed-l
 - **translations adapted**: `MODE_TRANSLATIONS.pool` defaults now state rack-ball/barricade grammar; orb entries rewritten as rack-ball triggers; passive gaps remain documented honestly.
 - verified headless: `tools/test-pool.js` 118/118 (preview absent before aiming/after fire, fixed 560px budget, alpha fade, spawn/hit/pocket triggers, barricades-alone don't clear, score target clears to shop, shop copy placed in rack, aegis +move, void respawn, ghost-ball auto-aim sim hits rack-1 target across 5 seeds); visuals 79/79, offer-layout, fusion 14/14, xp-fusion-bubble 25/25, audit 26/26 green. sw cache `sigsegv-v40-pool-redesign`.
 - owed: oz phone verdict — preview fade/readability, target/move generosity, trigger legibility, barricade interference, currency rates.
+
+## round 39 — pool rack placement (2026-12-21, oz)
+
+oz: "you should be able to place balls anywhere in the rack... decide where the balls go after the first round."
+
+- **first rack auto**: rack 1 auto-places in the triangle and starts immediately, spawn triggers firing as before.
+- **placement phase after that**: every later rack (from the shop's `⬢ place rack N`, boss racks, and retries after a fail) opens in `place` phase before play. Rack balls start auto-placed in the default triangle; drag any ball anywhere on the table, `auto-place` resets the arrangement, `▶ start rack N` confirms. Same slim top strip (status + auto-place + start), no bottom bar; keyboard: tab cycles balls, arrows nudge, enter starts.
+- **adjacency is physical now**: balls within 56px of each other synergize (same family +8%, same element +5%, different element +3% per link), links drawn dashed with % labels, total adjacency in the status/hud updating live while dragging, capped at 250% so full clustering is a strategy not an exponent. Confirming freezes adjacency for the rack — balls moving in play don't change it. Shop no longer pretends deck order sets adjacency; it says placement decides.
+- **invalid spots**: inside a pocket, overlapping a barricade/peg/another rack ball, on the cue home spot, or off-table. Flagged live with red ✕ + reason (shape + label), drop reverts, start stays disabled while any ball is invalid. Auto-place resolves to the nearest valid spot, so barricades guarding the triangle never make the default illegal.
+- **spawn triggers wait**: on-spawn effects fire on confirm when the rack actually starts, not while arranging. No striking during placement. Placement positions + adjacency logged (`pool-placement-*`) and recorded as a replay input.
+- verified headless: `tools/test-pool.js` 146/146 (first rack auto, rack 2/boss/retry placement, drag anywhere, live adjacency up/down, pocket-invalid revert, auto-place reset, spawn-on-confirm, adjacency frozen in play); other guards green. sw cache `sigsegv-v41-pool-placement`.
+- owed: oz phone verdict — drag feel under finger, adjacency range/cap, placement friction per rack.
