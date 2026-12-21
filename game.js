@@ -4911,6 +4911,30 @@ const POOL_POCKETS = [
 // kept ~-10% speed (rebound, ~99% KE gone), a wall not a pool ball.
 // lighter foes: cue keeps ~36% head-on, foe launches at ~128% cue speed.
 const POOL_MASS = { ball:1, foe:0.5, elite:0.95, boss:2.4 };
+// table feel (oz round 36): was floaty — exponential friction
+// (keep=0.42^dt) meant fast-then-creep, max strike 950px/s. now a
+// harder strike (max ~1320px/s) + pool-table friction: mostly
+// constant rolling deceleration (cloth), a whisper of viscous drag,
+// and a clean stop threshold instead of a long slow tail.
+const POOL_PHYSICS = {
+  strikeBase:400, strikeSpan:920, // speed = base + span*power^1.12
+  ballDecel:235, foeDecel:275,    // px/s^2 rolling resistance
+  viscous:0.90,                   // keep factor per second
+  stopSpeed:16, railRest:0.88, ballRest:0.94,
+};
+function poolStrikeSpeed(power){
+  return (POOL_PHYSICS.strikeBase + POOL_PHYSICS.strikeSpan*Math.pow(clamp(power,0,1),1.12))
+    * clamp(1/Math.max(0.6,S.cdMul),1,1.35); // overclock translation
+}
+function poolRollFriction(body, dt){
+  const sp = Math.hypot(body.vx,body.vy);
+  if (sp<=0) return;
+  const decel = (body.def && body.mods) ? POOL_PHYSICS.ballDecel : POOL_PHYSICS.foeDecel;
+  let next = sp*Math.pow(POOL_PHYSICS.viscous,dt) - decel*dt;
+  if (next < POOL_PHYSICS.stopSpeed && sp < 90) next = 0; // settle, no creep
+  next = Math.max(0,next);
+  body.vx *= next/sp; body.vy *= next/sp;
+}
 const POOL_BUFFS = [
   { id:'dmg', name:'hot chalk', glyph:'🜂', desc:'+45% shot damage for this rack', price:14 },
   { id:'magnet', name:'pocket magnet+', glyph:'◎', desc:'pockets pull much harder this rack', price:12 },
@@ -5018,9 +5042,12 @@ function poolRackLayout(rack){
     }
     return enemies;
   }
-  const rows = Math.min(6, 3 + rack); // rack1:4 rows/10 balls, rack2:5/15, rack3+:6/21
+  // rack grows progressively (oz round 36): rack1 2 rows/3 balls,
+  // rack2 3/6, rack3 4/10, rack4 5/15, (5 boss), rack6 6/21,
+  // rack7+ 7/28 cap — hp/elites carry escalation past the cap.
+  const rows = Math.min(7, 1 + rack - (rack>5?1:0)); // boss rack 5 doesn't eat a growth step
   const spacing = Math.min(38, t.w/(rows+1));
-  const apexY = t.top + t.h*0.24;
+  const apexY = t.top + t.h*(rows>=7?0.16:0.24);
   for (let row=0; row<rows; row++){
     const n = row+1;
     for (let i=0;i<n;i++){
@@ -5035,6 +5062,9 @@ function poolRackLayout(rack){
   return enemies;
 }
 function poolPegs(rack){
+  // pachinko pegs as pool obstacles: TRIAL (oz round 36 — "kinda
+  // neat, makes it a little harder, not sure how i feel yet").
+  // kept while he decides; removal is deleting this call's result.
   const t = poolTable(), pegs = [];
   const patterns = [
     [[0.22,0.52],[0.78,0.52],[0.5,0.62]],
@@ -5100,7 +5130,9 @@ function poolNextRack(){
   poolSyncControls(); updateHud();
 }
 function poolMovesForRack(rack, foeCount){
-  return 7 + Math.ceil(foeCount*0.55) + (rack%5===0?4:0) + poolMoveBonus();
+  // sized to the growing rack (round 36): 3 foes=6 moves, 6=9,
+  // 10=12, 15=16, 21=21, 28=27; boss racks +4.
+  return 3 + Math.ceil(foeCount*0.85) + (rack%5===0?4:0) + poolMoveBonus();
 }
 function poolMoveBonus(){
   // modeTranslations (data.js): armor/block passives -> moves in pool;
@@ -5197,7 +5229,7 @@ function poolStrike(){
   if (S.echo && (P.rackShots+1)%Math.max(2,Math.round(S.echoInterval))===0) count += S.echoCount||1;
   const daemonBall = S.daemon && (P.rackShots+1)%3===0;
   // overclock cooldown -> strike speed (no cooldowns in move economy)
-  const speed = (330 + P.power*620) * clamp(1/Math.max(0.6,S.cdMul),1,1.35);
+  const speed = poolStrikeSpeed(P.power);
   const ix = Math.cos(P.aim)*speed, iy = Math.sin(P.aim)*speed;
   let cue = poolLiveCue();
   if (!cue){
@@ -5407,7 +5439,7 @@ function poolCollide(a, b, dt){
   const rvx = b.vx-a.vx, rvy = b.vy-a.vy;
   const rel = rvx*nx + rvy*ny;
   if (rel>=0) return 0;
-  const rest = 0.92;
+  const rest = POOL_PHYSICS.ballRest;
   const impulse = -(1+rest)*rel/total;
   a.vx -= impulse*mb*nx; a.vy -= impulse*mb*ny;
   b.vx += impulse*ma*nx; b.vy += impulse*ma*ny;
@@ -5427,6 +5459,17 @@ function poolUpdate(dt){
   G.texts = G.texts.filter(tx=>tx.life>0);
   if (P.phase!=='play') return; // continuous table: physics always live in play
   const t = poolTable();
+  // substep fast balls (round 36 harder strike ~1320px/s = 22px/step
+  // at 60hz would tunnel small foes/pegs): cap travel ~7px/substep.
+  const maxSp = Math.max(0,...P.balls.map(b=>Math.hypot(b.vx,b.vy)),
+    ...G.enemies.map(e=>Math.hypot(e.vx,e.vy)));
+  const sub = clamp(Math.ceil(maxSp*dt/7),1,6), sdt = dt/sub;
+  for (let stepI=0; stepI<sub; stepI++) poolPhysicsStep(sdt, t);
+  poolCheckTransitions(dt);
+  updateHud();
+}
+function poolPhysicsStep(dt, t){
+  const P = G.pool;
   // repulsion translation: field around the cue ball pushes foes out
   if (S.repulsionRadius && S.repulsionForce){
     const cue = poolCuePos(), R = S.repulsionRadius*0.65;
@@ -5465,20 +5508,17 @@ function poolUpdate(dt){
   }
   for (const body of bodies){
     body.x += body.vx*dt; body.y += body.vy*dt;
-    const friction = body.def && body.mods ? 0.42 : 0.30; // cue balls roll longer
-    const keep = Math.pow(friction, dt);
-    body.vx *= keep; body.vy *= keep;
-    if (Math.hypot(body.vx,body.vy)<7){ body.vx=0; body.vy=0; }
+    poolRollFriction(body, dt);
     // rails (pocket jaws handled by magnetism/capture first)
     const isBall = !!body.mods;
     if (!poolPocketCheck(body, isBall)){
-      if (body.x < t.left+body.r){ body.x=t.left+body.r; body.vx=Math.abs(body.vx)*0.92;
+      if (body.x < t.left+body.r){ body.x=t.left+body.r; body.vx=Math.abs(body.vx)*POOL_PHYSICS.railRest;
         if (isBall) body.wallBounces++; }
-      if (body.x > t.right-body.r){ body.x=t.right-body.r; body.vx=-Math.abs(body.vx)*0.92;
+      if (body.x > t.right-body.r){ body.x=t.right-body.r; body.vx=-Math.abs(body.vx)*POOL_PHYSICS.railRest;
         if (isBall) body.wallBounces++; }
-      if (body.y < t.top+body.r){ body.y=t.top+body.r; body.vy=Math.abs(body.vy)*0.92;
+      if (body.y < t.top+body.r){ body.y=t.top+body.r; body.vy=Math.abs(body.vy)*POOL_PHYSICS.railRest;
         if (isBall) body.wallBounces++; }
-      if (body.y > t.bottom-body.r){ body.y=t.bottom-body.r; body.vy=-Math.abs(body.vy)*0.92;
+      if (body.y > t.bottom-body.r){ body.y=t.bottom-body.r; body.vy=-Math.abs(body.vy)*POOL_PHYSICS.railRest;
         if (isBall) body.wallBounces++; }
     }
     if (body.flash>0) body.flash -= dt;
@@ -5541,8 +5581,6 @@ function poolUpdate(dt){
   }
   G.enemies = G.enemies.filter(e=>!e.dead);
   P.balls = P.balls.filter(b=>!b.dead);
-  poolCheckTransitions(dt);
-  updateHud();
 }
 function poolStatusTick(){
   // burn/venom/slow tick once per move spent (strike), as they ticked
@@ -5925,29 +5963,80 @@ function poolSyncControls(){
   $('btn-pool-strike').disabled = P.phase!=='play' || P.movesLeft<=0;
 }
 function poolAimLine(){
-  // generous aim line: ray to first body/rail, ghost contact, deflection
+  // preview (oz round 36): path to first hit, cue deflection path,
+  // and the struck ball's projected path — first projected bounce,
+  // pool-honest. pegs and rails reflect the cue path too.
   const P = G.pool, cue = poolCuePos(), def = poolSelectedDef();
   if (!def) return null;
   const dx = Math.cos(P.aim), dy = Math.sin(P.aim);
   const t = poolTable();
-  let bestT = 1400, hit = null;
+  const cueR = clamp(def.radius*S.orbRadiusMul,7,15);
+  let bestT = 1400, hit = null, hitPeg = null;
+  const rayCircle = (ox, oy, rr) => {
+    const proj = ox*dx+oy*dy;
+    if (proj<0) return null;
+    const perp2 = ox*ox+oy*oy-proj*proj;
+    if (perp2>rr*rr) return null;
+    return proj-Math.sqrt(Math.max(0,rr*rr-perp2));
+  };
   for (const en of G.enemies){
     if (en.dead) continue;
-    const ox = en.x-cue.x, oy = en.y-cue.y;
-    const proj = ox*dx+oy*dy;
-    if (proj<0) continue;
-    const perp2 = ox*ox+oy*oy-proj*proj;
-    const rr = en.r+11;
-    if (perp2>rr*rr) continue;
-    const tt = proj-Math.sqrt(Math.max(0,rr*rr-perp2));
-    if (tt<bestT){ bestT=tt; hit=en; }
+    const tt = rayCircle(en.x-cue.x, en.y-cue.y, en.r+cueR);
+    if (tt!=null && tt<bestT){ bestT=tt; hit=en; hitPeg=null; }
   }
-  const railT = Math.min(
-    dx>0.01?(t.right-cue.x)/dx:dx<-0.01?(t.left-cue.x)/dx:1e9,
-    dy>0.01?(t.bottom-cue.y)/dy:dy<-0.01?(t.top-cue.y)/dy:1e9);
-  if (railT<bestT){ bestT=railT; hit=null; }
-  return { cue, dx, dy, t:bestT, hit,
-    x:cue.x+dx*bestT, y:cue.y+dy*bestT };
+  for (const pg of P.pegs){
+    const tt = rayCircle(pg.x-cue.x, pg.y-cue.y, pg.r+cueR);
+    if (tt!=null && tt<bestT){ bestT=tt; hit=null; hitPeg=pg; }
+  }
+  let railAxis = null;
+  const railTX = dx>0.01?(t.right-cueR-cue.x)/dx:dx<-0.01?(t.left+cueR-cue.x)/dx:1e9;
+  const railTY = dy>0.01?(t.bottom-cueR-cue.y)/dy:dy<-0.01?(t.top+cueR-cue.y)/dy:1e9;
+  const railT = Math.min(railTX, railTY);
+  if (railT<bestT){ bestT=railT; hit=null; hitPeg=null; railAxis = railTX<railTY?'x':'y'; }
+  const gx = cue.x+dx*bestT, gy = cue.y+dy*bestT; // ghost contact center
+  let deflection = null, targetPath = null;
+  if (hit){
+    // normal ghost->target center; target leaves along it, cue keeps
+    // the tangential component (mass/restitution scaled for length)
+    let nx = hit.x-gx, ny = hit.y-gy; const nd = Math.hypot(nx,ny)||1;
+    nx/=nd; ny/=nd;
+    const dn = dx*nx+dy*ny;
+    const txv = dx-dn*nx, tyv = dy-dn*ny, tmag = Math.hypot(txv,tyv);
+    const targetLen = 46 + 74*Math.max(0,dn);
+    targetPath = { x:hit.x, y:hit.y, dx:nx, dy:ny, len:targetLen,
+      x2:hit.x+nx*targetLen, y2:hit.y+ny*targetLen };
+    if (tmag>0.04){
+      const cueLen = 30 + 78*tmag;
+      deflection = { x:gx, y:gy, dx:txv/tmag, dy:tyv/tmag, len:cueLen,
+        x2:gx+txv/tmag*cueLen, y2:gy+tyv/tmag*cueLen, kind:'ball' };
+    } else {
+      deflection = { x:gx, y:gy, dx:0, dy:0, len:0, x2:gx, y2:gy, kind:'dead-stop' };
+    }
+  } else if (hitPeg){
+    let nx = gx-hitPeg.x, ny = gy-hitPeg.y; const nd = Math.hypot(nx,ny)||1;
+    nx/=nd; ny/=nd;
+    const dn = dx*nx+dy*ny;
+    const rx = dx-2*dn*nx, ry = dy-2*dn*ny;
+    deflection = { x:gx, y:gy, dx:rx, dy:ry, len:84,
+      x2:gx+rx*84, y2:gy+ry*84, kind:'peg' };
+  } else if (railAxis){
+    const rx = railAxis==='x'?-dx:dx, ry = railAxis==='y'?-dy:dy;
+    deflection = { x:gx, y:gy, dx:rx, dy:ry, len:84,
+      x2:gx+rx*84, y2:gy+ry*84, kind:'rail' };
+  }
+  return { cue, dx, dy, t:bestT, hit, hitPeg, railAxis,
+    x:gx, y:gy, deflection, targetPath };
+}
+function poolTouchDiagram(){
+  // ultrapool touch diagram (oz round 36): circular second
+  // representation at the touch point — mini cue + stick + power
+  // arc; drag close enough to cancel and it pops a red X.
+  const P = G?.pool, d = P?.cueDrag;
+  if (!d) return null;
+  const r = 46;
+  return { x:clamp(d.x,r+4,W-r-4), y:clamp(d.y,r+4,H-r-4), r,
+    power:P.power, cancel:d.cancel, aim:P.aim,
+    pullFrac:clamp(d.pull/POOL_FULL_PULL_PX,0,1) };
 }
 function renderPool(){
   const P = G.pool, t = poolTable(), th = currentTheme();
@@ -5988,14 +6077,38 @@ function renderPool(){
       ctx.setLineDash([]);
       ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2;
       ctx.beginPath(); ctx.arc(aim.x,aim.y,11,0,7); ctx.stroke();
-      if (aim.hit){
-        const en=aim.hit;
-        const nx=(en.x-aim.x), ny=(en.y-aim.y), d=Math.hypot(nx,ny)||1;
-        ctx.strokeStyle=elColor(en.affinity); ctx.setLineDash([4,5]);
-        ctx.beginPath(); ctx.moveTo(en.x,en.y);
-        ctx.lineTo(en.x+nx/d*74,en.y+ny/d*74); ctx.stroke(); ctx.setLineDash([]);
+      // struck ball's projected path (element color, arrowhead)
+      if (aim.targetPath){
+        const tp = aim.targetPath;
+        ctx.strokeStyle=elColor(aim.hit.affinity); ctx.lineWidth=3; ctx.setLineDash([5,4]);
+        ctx.beginPath(); ctx.moveTo(tp.x,tp.y); ctx.lineTo(tp.x2,tp.y2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle=elColor(aim.hit.affinity);
+        ctx.beginPath();
+        ctx.moveTo(tp.x2+tp.dx*9,tp.y2+tp.dy*9);
+        ctx.lineTo(tp.x2-tp.dy*6,tp.y2+tp.dx*6);
+        ctx.lineTo(tp.x2+tp.dy*6,tp.y2-tp.dx*6);
+        ctx.closePath(); ctx.fill();
         ctx.fillStyle='#ffd24d'; ctx.font='bold 11px monospace';
-        ctx.fillText(`${en.def.name} ¤${en.value}`,en.x,en.y-en.r-18);
+        ctx.fillText(`${aim.hit.def.name} ¤${aim.hit.value}`,aim.hit.x,aim.hit.y-aim.hit.r-18);
+      }
+      // cue deflection after first contact (white) / dead-stop marker
+      if (aim.deflection){
+        const df = aim.deflection;
+        if (df.len>0){
+          ctx.strokeStyle='rgba(255,255,255,0.9)'; ctx.lineWidth=2.5; ctx.setLineDash([3,5]);
+          ctx.beginPath(); ctx.moveTo(df.x,df.y); ctx.lineTo(df.x2,df.y2); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle='#fff';
+          ctx.beginPath();
+          ctx.moveTo(df.x2+df.dx*8,df.y2+df.dy*8);
+          ctx.lineTo(df.x2-df.dy*5,df.y2+df.dx*5);
+          ctx.lineTo(df.x2+df.dy*5,df.y2-df.dx*5);
+          ctx.closePath(); ctx.fill();
+        } else {
+          ctx.strokeStyle='#ffd24d'; ctx.lineWidth=2;
+          ctx.beginPath(); ctx.arc(df.x,df.y,5,0,7); ctx.stroke();
+        }
       }
       // cue preview disc only before first strike / after a scratch;
       // a live cue ball renders itself, moving or stopped
@@ -6029,6 +6142,46 @@ function renderPool(){
         ctx.font = 'bold 14px monospace';
         ctx.fillText(d.cancel ? 'release to cancel' : `power ${Math.round(P.power*100)}%`,
           aim.cue.x, aim.cue.y-26);
+        // touch diagram: second representation at the finger
+        const td = poolTouchDiagram();
+        if (td){
+          ctx.fillStyle='rgba(5,10,16,0.82)';
+          ctx.strokeStyle=td.cancel?'#ff3b30':'#ffd24d'; ctx.lineWidth=3;
+          ctx.beginPath(); ctx.arc(td.x,td.y,td.r,0,7); ctx.fill(); ctx.stroke();
+          if (td.cancel){
+            // red X = release cancels (shape + color, not color alone)
+            ctx.strokeStyle='#ff3b30'; ctx.lineWidth=7; ctx.lineCap='round';
+            const k=td.r*0.42;
+            ctx.beginPath();
+            ctx.moveTo(td.x-k,td.y-k); ctx.lineTo(td.x+k,td.y+k);
+            ctx.moveTo(td.x+k,td.y-k); ctx.lineTo(td.x-k,td.y+k);
+            ctx.stroke(); ctx.lineCap='butt';
+            ctx.fillStyle='#ff7a59'; ctx.font='bold 11px monospace';
+            ctx.fillText('✕ cancel',td.x,td.y+td.r+16);
+          } else {
+            // power arc + mini cue ball + mini stick pulled back
+            ctx.strokeStyle='#ffd24d'; ctx.lineWidth=5;
+            ctx.beginPath();
+            ctx.arc(td.x,td.y,td.r-5,-Math.PI/2,-Math.PI/2+Math.PI*2*td.power);
+            ctx.stroke();
+            const adx=Math.cos(td.aim), ady=Math.sin(td.aim);
+            const gap=12+td.pullFrac*16;
+            ctx.strokeStyle='#d9a05b'; ctx.lineWidth=5; ctx.lineCap='round';
+            ctx.beginPath();
+            ctx.moveTo(td.x-adx*gap,td.y-ady*gap);
+            ctx.lineTo(td.x-adx*(gap+26),td.y-ady*(gap+26));
+            ctx.stroke(); ctx.lineCap='butt';
+            ctx.fillStyle='#fff'; ctx.strokeStyle='#0a0e14'; ctx.lineWidth=2;
+            ctx.beginPath(); ctx.arc(td.x,td.y,9,0,7); ctx.fill(); ctx.stroke();
+            ctx.strokeStyle='#9fe8c1'; ctx.lineWidth=3;
+            ctx.beginPath();
+            ctx.moveTo(td.x+adx*13,td.y+ady*13);
+            ctx.lineTo(td.x+adx*30,td.y+ady*30);
+            ctx.stroke();
+            ctx.fillStyle='#ffd24d'; ctx.font='bold 12px monospace';
+            ctx.fillText(`${Math.round(td.power*100)}%`,td.x,td.y+td.r+16);
+          }
+        }
       }
     }
   }
@@ -6838,5 +6991,6 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   startPool, poolStrike, poolUpdate, poolCheckTransitions, poolRackFailed, poolMovesForRack, poolCollide, poolTable, poolLiveCue, poolNextRack, poolOpenShop, poolBuy,
   poolCocktail, poolDefeatEnemy, poolDamageEnemy, poolPocketCheck, poolTable, poolPocketPos,
   poolAdjacency, poolAimLine, poolRackLayout, renderPool, poolSyncControls,
-  poolCuePos, poolCueDragStart, poolCueDragMove, poolCueDragEnd, pct,
+  poolCuePos, poolCueDragStart, poolCueDragMove, poolCueDragEnd, poolTouchDiagram,
+  poolStrikeSpeed, poolPhysics:POOL_PHYSICS, poolRollFriction, pct,
   modeTranslations:MODE_TRANSLATIONS, modeTranslation, poolMass:POOL_MASS };

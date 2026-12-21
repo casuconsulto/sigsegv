@@ -57,8 +57,8 @@ function settle(maxSteps=60*90){
   T.startPool(12345);
   const G=T.state(), P=G.pool;
   ok(G.mode==='pool' && P.rack===1 && P.phase==='play','pool starts rack 1 in continuous play');
-  ok(P.lives===3 && P.movesLeft===P.movesMax && P.movesMax>=10,'move budget + lives, no firewall',`${P.movesLeft}/${P.movesMax}`);
-  ok(G.enemies.length===10,'rack 1 triangular rack = 10 horde balls',G.enemies.length);
+  ok(P.lives===3 && P.movesLeft===P.movesMax && P.movesMax===6,'move budget + lives, no firewall',`${P.movesLeft}/${P.movesMax}`);
+  ok(G.enemies.length===3,'rack 1 starts small: 2 rows = 3 horde balls',G.enemies.length);
   ok(P.deck.join(',')==='pebble,ember' && P.currency===24,'starting deck + currency');
   const aim=T.poolAimLine();
   ok(!!aim && aim.t>0,'generous aim line computed');
@@ -146,7 +146,7 @@ function settle(maxSteps=60*90){
   const buff=P.shop.find(i=>i.kind==='buff');
   ok(T.poolBuy(buff)===true && P.buffs[buff.id],'buy next-rack power-up');
   P.shop=null; T.poolNextRack();
-  ok(P.rack===2 && G.enemies.length>10,'next rack escalates (more horde)',G.enemies.length);
+  ok(P.rack===2 && G.enemies.length===6,'next rack grows: 3 rows = 6 horde',G.enemies.length);
   P.rack=4; T.poolNextRack();
   ok(P.rack===5 && G.enemies.some(e=>e.boss),'rack 5 is a boss rack');
 }
@@ -185,7 +185,7 @@ function settle(maxSteps=60*90){
   G.xp=999; // force via gain path
   // poolGainXp is internal; defeat enemies to gain xp instead
   T.startPool(8080);
-  const G2=T.state();
+  const G2=T.state(); G2.pool.rack=3; T.poolNextRack(); // rack 4 = 15 foes
   for(const en of [...G2.enemies].slice(0,8)) T.poolDefeatEnemy(en,'damage',null);
   ok(G2.level>1||G2.pendingLevelups>0,'kills/pockets grant xp toward snack level-ups',
     `lv${G2.level} pending${G2.pendingLevelups}`);
@@ -289,7 +289,7 @@ function settle(maxSteps=60*90){
   ok(T.poolStrike()===false,'no strike with zero moves left');
   settle();
   for(let i=0;i<30 && P.fails===0;i++) T.update(1/60);
-  ok(P.fails===1 && P.lives===2 && P.rack===1 && G.enemies.length===10 && P.movesLeft===P.movesMax,
+  ok(P.fails===1 && P.lives===2 && P.rack===1 && G.enemies.length===3 && P.movesLeft===P.movesMax,
     'out of moves: life lost, rack retries with moves refilled',
     `fails${P.fails} lives${P.lives} foes${G.enemies.length} moves${P.movesLeft}/${P.movesMax}`);
   P.lives=1; P.movesLeft=0;
@@ -337,9 +337,104 @@ function settle(maxSteps=60*90){
   T.startPool(1122);
   const G=T.state(), P=G.pool, base=P.movesMax;
   G.picks.push({id:'plating',lvl:2,curses:[]});
-  ok(T.poolMovesForRack(1,10)===base+2,'plating translation: +moves per rack');
+  ok(T.poolMovesForRack(1,3)===base+2,'plating translation: +moves per rack');
   G.picks.push({id:'bloodpact',lvl:1,curses:[]});
-  ok(T.poolMovesForRack(1,10)===base+1,'bloodpact translation: -move tradeoff');
+  ok(T.poolMovesForRack(1,3)===base+1,'bloodpact translation: -move tradeoff');
+}
+
+
+// round 36: harder strike + table friction, touch diagram,
+// deflection preview, growing rack, pegs on trial
+{
+  ok(T.poolStrikeSpeed(1)>1250,'full-power strike much harder than old 950',T.poolStrikeSpeed(1));
+  ok(T.poolStrikeSpeed(0.15)>450 && T.poolStrikeSpeed(0.62)>850,
+    'low/mid power also launch with force',
+    `${Math.round(T.poolStrikeSpeed(0.15))}/${Math.round(T.poolStrikeSpeed(0.62))}`);
+  // rolling friction: constant-ish decel, clean stop, no creep tail
+  const body={def:{},mods:{},vx:900,vy:0};
+  let t=0; while(body.vx>0 && t<12){ T.poolRollFriction(body,1/60); t+=1/60; }
+  ok(body.vx===0 && t>2.5 && t<5,'struck ball rolls then settles in pool time, no floaty creep',t.toFixed(2)+'s');
+  const slow={def:{},mods:{},vx:60,vy:0};
+  for(let i=0;i<60;i++) T.poolRollFriction(slow,1/60);
+  ok(slow.vx===0,'slow ball stops cleanly within a second');
+  const foe={vx:600,vy:0}; let ft=0;
+  while(foe.vx>0 && ft<12){ T.poolRollFriction(foe,1/60); ft+=1/60; }
+  ok(ft<t,'foe balls settle faster than cue balls (cloth + mass feel)',ft.toFixed(2)+'s');
+}
+{
+  // rack grows progressively; boss rack interrupts at 5
+  const counts=[];
+  for(const rack of [1,2,3,4,6,7,8]){ T.startPool(1000+rack); const P=T.state().pool;
+    P.rack=rack-1; T.poolNextRack(); counts.push(T.state().enemies.length); }
+  ok(counts.join(',')==='3,6,10,15,21,28,28','rack grows 3->6->10->15->(boss)->21->28 cap',counts.join(','));
+  T.startPool(424242);
+  ok(T.state().pool.pegs.length>0,'pachinko peg obstacles kept on trial');
+  ok(T.poolMovesForRack(1,3)===6 && T.poolMovesForRack(3,10)===12 &&
+     T.poolMovesForRack(6,21)===21,'move budget sized to growing rack');
+}
+{
+  // touch diagram: at finger, power arc state, red X in cancel zone
+  T.startPool(60606);
+  const G=T.state(), P=G.pool;
+  T.poolCueDragStart(210,600); T.poolCueDragMove(213,610);
+  let td=T.poolTouchDiagram();
+  ok(!!td && td.cancel===true && Math.abs(td.x-213)<1,'touch diagram follows finger, cancel state',JSON.stringify(td));
+  drawn.length=0; T.render();
+  ok(drawn.some(d=>d.text.includes('✕ cancel')),'cancel zone pops red X diagram label');
+  T.poolCueDragMove(210,780);
+  td=T.poolTouchDiagram();
+  ok(td.cancel===false && td.power>0.6,'pulled diagram shows power state',JSON.stringify(td));
+  drawn.length=0; T.render();
+  ok(drawn.some(d=>/^\d+%$/.test(d.text)),'touch diagram shows power %');
+  T.poolCueDragEnd(); settle();
+}
+{
+  // preview: path to hit + cue deflection + target path; head-on dead stop
+  T.startPool(70707);
+  const G=T.state(), P=G.pool, cue=T.poolCuePos();
+  const en=G.enemies[0];
+  G.enemies=[en]; P.pegs=[];
+  en.x=cue.x+14; en.y=cue.y-180; en.vx=0; en.vy=0; // offset cut shot
+  P.aim=-Math.PI/2;
+  let aim=T.poolAimLine();
+  ok(aim.hit===en && !!aim.targetPath && aim.targetPath.len>40,
+    'preview shows struck ball projected path');
+  ok(aim.deflection && aim.deflection.len>20 && Math.abs(aim.deflection.dx)>0.3,
+    'preview shows cue deflection bounce path',JSON.stringify(aim.deflection));
+  const dot=aim.deflection.dx*aim.targetPath.dx+aim.deflection.dy*aim.targetPath.dy;
+  ok(Math.abs(dot)<0.25,'cue deflection roughly perpendicular to target path (pool geometry)',dot.toFixed(2));
+  en.x=cue.x; // dead head-on
+  aim=T.poolAimLine();
+  ok(aim.deflection.kind==='dead-stop' && aim.deflection.len===0,
+    'head-on preview honestly shows cue dead stop');
+  // rail first hit reflects
+  G.enemies=[]; P.aim=Math.PI; // straight left into rail
+  aim=T.poolAimLine();
+  ok(aim.railAxis==='x' && aim.deflection.dx>0.9,'rail preview shows reflected bounce path');
+  // peg first hit reflects
+  P.pegs=[{x:cue.x,y:cue.y-120,r:7,solid:true,hp:3,charge:0}];
+  P.aim=-Math.PI/2+0.08;
+  aim=T.poolAimLine();
+  ok(!!aim.hitPeg && aim.deflection.kind==='peg','peg preview shows deflection off obstacle');
+}
+{
+  // naive auto-aim sim: rack 1 clearable inside its 6 moves, table settles
+  let clears=0; const shots=[];
+  for(const seed of [11,222,3333,44444,555555]){
+    T.startPool(seed);
+    const G=T.state(), P=G.pool;
+    let guard=0;
+    while(P.phase==='play' && G.enemies.length && P.movesLeft>0 && guard++<8){
+      const cue=T.poolCuePos(), en=G.enemies[0];
+      P.aim=Math.atan2(en.y-cue.y,en.x-cue.x); P.power=0.8;
+      if(!T.poolStrike()) break;
+      settle();
+      if(G.levelup){ G.pendingLevelups=0; G.levelup=false; }
+    }
+    shots.push(P.rackShots);
+    if(!G.enemies.length || P.phase==='shop') clears++;
+  }
+  ok(clears>=4,'auto-aim clears small rack 1 within move budget (5 seeds)',`clears${clears} shots${shots.join(',')}`);
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);
