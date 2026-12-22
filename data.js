@@ -1119,6 +1119,102 @@ const TUNING_DEFAULTS = {
   enemyCollision: 1, // prototype (oz 2026-12-19): enemies take physical space, walls + push chains. default ON so oz feels it; tuning toggle off = old overlap behavior, same-seed A/B
 };
 
+
+// ---------- pool redesign defs (oz 2026-12-22) ----------
+// opponent balls: pachinko opponents/affixes depicted as balls, effects
+// translated; effect balls: trigger families. one trigger line per card.
+function poolBallDef(id,name,rarity,element,glyph,shape,family,desc,pool,extra={}){
+  return { id,name,kind:'poolball',rarity,family,glyph,shape,desc,pool,
+    tags:{element,behavior:extra.behavior||'bounce',effect:extra.effect||null,trigger:pool.on},
+    dmg:extra.dmg??7,cooldown:1,speed:420,radius:extra.radius??8,hits:99,
+    mass:extra.mass??1,value:extra.value??12,price:extra.price??16,
+    opponent:!!extra.opponent,boss:!!extra.boss,visual:extra.visual||'' };
+}
+const POOL_BALLS = [
+  // opponent balls (affix translations)
+  poolBallDef('opp-armored','armored','uncommon','earth','▦','block','terra','heavy. high value. barely moves off the break.',{on:'spawn',do:'none'},{opponent:true,mass:2.2,value:26,price:22,radius:11}),
+  poolBallDef('opp-explosive','explosive','epic','fire','✸','star','pyro','pocket: scatter every ball near the pocket.',{on:'pocket-self',do:'scatter',amt:520},{opponent:true,value:20,price:30}),
+  poolBallDef('opp-phased','phased','rare','void','◐','ring','umbral','balls pass through it until first hit.',{on:'hit-ball',do:'solidify'},{opponent:true,value:18,price:26}),
+  poolBallDef('opp-mirrored','mirrored','legendary','chaos','⧉','diamond','kinetic','hit: copy the effect of the ball that hit it.',{on:'hit-ball',do:'mirror'},{opponent:true,value:22,price:44}),
+  poolBallDef('opp-banner','banner-bearer','rare','holy','⚑','hexagon','lumen','round start: adjacent slots +2 value.',{on:'round-start',do:'buff-adjacent',amt:2},{opponent:true,value:16,price:28}),
+  poolBallDef('opp-regen','regenerating','rare','wood','↻','droplet','verdant','shot start: +2 value while on table.',{on:'shot-start',do:'grow',amt:2},{opponent:true,value:14,price:26}),
+  poolBallDef('opp-thorned','thorned','rare','poison','✦','star','venom','pocket: lose a shot. high value.',{on:'pocket-self',do:'lose-shot'},{opponent:true,value:30,price:24}),
+  poolBallDef('opp-vampiric','vampiric','epic','dark','♥','droplet','umbral','shot start: drain 1 value from adjacent balls.',{on:'shot-start',do:'drain-adjacent',amt:1},{opponent:true,value:18,price:32}),
+  poolBallDef('opp-warded','warded','epic','shield','⛨','hexagon','aegis','first pocket attempt each rack fails.',{on:'pocket-self',do:'ward'},{opponent:true,value:24,price:34}),
+  poolBallDef('opp-swift','swift','uncommon','air','»','dart','storm','light. launches far. pocket: launch a random ball.',{on:'pocket-self',do:'launch-random',amt:520},{opponent:true,mass:0.55,value:10,price:18}),
+  // boss balls (boss racks; also buyable after seen)
+  poolBallDef('boss-captcha','captcha golem','mythic','shield','⬡','hexagon','aegis','only pockets in ×3 pockets.',{on:'pocket-self',do:'boss-captcha'},{opponent:true,boss:true,mass:2.4,value:60,price:60,radius:13}),
+  poolBallDef('boss-forkbomb','fork bomb','mythic','chaos','⑂','star','kinetic','pocket: spawn two pebbles.',{on:'pocket-self',do:'spawn-pebbles',n:2},{opponent:true,boss:true,value:50,price:55,radius:12}),
+  poolBallDef('boss-kernelpanic','kernel panic','mythic','void','∅','diamond','umbral','hit: every pocket −1 mult this rack.',{on:'hit-ball',do:'pocket-mult-all',amt:-1},{opponent:true,boss:true,value:55,price:58,radius:12}),
+  poolBallDef('boss-memleak','memory leak','mythic','wood','↻','droplet','verdant','shot start: +4 value. grows.',{on:'shot-start',do:'grow',amt:4},{opponent:true,boss:true,mass:1.6,value:34,price:52,radius:12}),
+  poolBallDef('boss-segfaultprime','segfault prime','anomalous','dark','☠','ring','umbral','pocket: every pocket +1 mult.',{on:'pocket-self',do:'pocket-mult-all',amt:1},{opponent:true,boss:true,mass:2,value:70,price:80,radius:13}),
+  // pocket manipulation
+  poolBallDef('ledger','ledger','legendary','metal','▤','block','terra','pocket: two random pockets +1 mult.',{on:'pocket-self',do:'pocket-mult-random',n:2,amt:1},{value:16,price:48}),
+  poolBallDef('collector','collector','rare','dark','☾','ring','umbral','pocket: that pocket +1 mult, pull nearest ball in.',{on:'pocket-self',do:'pocket-mult-pull',amt:1},{value:16,price:32}),
+  poolBallDef('yin-yang','yin-yang','uncommon','chaos','◐','ring','kinetic','pocket: another pocket +1 mult, −4 score.',{on:'pocket-self',do:'pocket-mult-trade',amt:1,score:-4},{value:12,price:20}),
+  poolBallDef('juggler','juggler','rare','air','◎','blob','storm','pocket: move that pocket\u2019s bonus to its neighbors.',{on:'pocket-self',do:'pocket-transfer'},{value:14,price:30}),
+  poolBallDef('bouncer','bouncer','epic','earth','▦','block','terra','spawn: block a random pocket this rack.',{on:'spawn',do:'pocket-block'},{value:22,price:30}),
+  // copiers / spawners
+  poolBallDef('mirror-shard','mirror shard','rare','metal','⧉','diamond','kinetic','spawn: copy of the front ball joins the table.',{on:'spawn',do:'copy-front'},{value:12,price:34}),
+  poolBallDef('matryoshka','matryoshka process','rare','neutral','◎','blob','kinetic','pocket: spawn itself one level lower.',{on:'pocket-self',do:'spawn-self-lower'},{value:16,price:32}),
+  poolBallDef('printer-daemon','printer daemon','rare','lightning','⎙','block','storm','pocket: spawn two blueprint balls.',{on:'pocket-self',do:'spawn-blueprints',n:2},{value:14,price:34}),
+  poolBallDef('rollback','rollback','legendary','void','↩','ring','umbral','pocket a leveled ball: spawn a level 1 copy.',{on:'pocket-any',do:'copy-leveled'},{value:16,price:48}),
+  // buff converters / amplifiers
+  poolBallDef('sediment','sediment','common','earth','∴','blob','terra','receive buff: score that amount.',{on:'receive-buff',do:'buff-to-score'},{value:8,price:14}),
+  poolBallDef('gardener','kernel gardener','legendary','wood','木','leaf','verdant','every buff is +1 bigger.',{on:'receive-buff',do:'buff-amplify',amt:1},{value:14,price:48}),
+  poolBallDef('bramble','bramble','uncommon','wood','✦','leaf','verdant','receive buff: increase it by 1.',{on:'receive-buff',do:'buff-enlarge',amt:1},{value:10,price:20}),
+  poolBallDef('lichen','lichen','uncommon','wood','❋','leaf','verdant','receive buff: +1 to another random ball.',{on:'receive-buff',do:'buff-pass',amt:1},{value:10,price:20}),
+  // transform on contact
+  poolBallDef('blueprint','blueprint','common','lightning','▦','block','storm','hit a ball: become a copy of it.',{on:'hit-ball',do:'become-copy'},{value:8,price:14}),
+  poolBallDef('zombie-process','zombie process','rare','poison','☠','blob','venom','hit a weaker ball: convert it.',{on:'hit-ball',do:'convert-weaker'},{opponent:true,value:16,price:32}),
+  poolBallDef('echo-parrot','echo parrot','rare','air','»','dart','storm','pocket: repeat the last pocket effect.',{on:'pocket-self',do:'repeat-last'},{value:14,price:32}),
+  // physics / launch
+  poolBallDef('cyclone','cyclone','rare','air','↻','ring','storm','pocket: launch every ball toward center.',{on:'pocket-self',do:'launch-center',amt:460},{value:14,price:30}),
+  poolBallDef('egg-packet','egg packet','uncommon','neutral','○','blob','kinetic','hit wall: pocket itself at ×2.',{on:'hit-wall',do:'self-pocket',amt:2},{value:10,price:18}),
+  poolBallDef('plush-process','plush process','common','neutral','✿','blob','kinetic','pocket: launch another ball at random.',{on:'pocket-self',do:'launch-random',amt:560},{value:10,price:14}),
+  poolBallDef('pinball','pinball','common','metal','●','blob','kinetic','hit: +1 value.',{on:'hit-ball',do:'grow',amt:1},{value:8,price:14}),
+  // economy
+  poolBallDef('golden-process','golden process','common','metal','¤','blob','terra','pocket: +¤6.',{on:'pocket-self',do:'pay',amt:6},{value:8,price:16}),
+  poolBallDef('piggy-daemon','piggybank daemon','uncommon','metal','¤','blob','terra','enter shop: +3 value. sell price follows value.',{on:'enter-shop',do:'grow',amt:3},{value:12,price:20}),
+  poolBallDef('incubator','incubator','uncommon','fire','○','blob','pyro','enter shop: +2 value.',{on:'enter-shop',do:'grow',amt:2},{value:12,price:20}),
+  // shot economy
+  poolBallDef('smiley','smiley','uncommon','holy','☀','blob','lumen','pocket: +1 shot.',{on:'pocket-self',do:'gain-shot',amt:1},{value:10,price:22}),
+  poolBallDef('bunny-process','bunny process','rare','neutral','»','dart','kinetic','round end: pocket itself at ×2, +1 shot next rack.',{on:'round-end',do:'round-end-pocket',amt:2},{value:14,price:32}),
+];
+function poolSnackDef(id,name,rarity,desc,pool,price=18){
+  return { id,name,kind:'snack',rarity,desc,pool,price,glyph:'🍬',
+    tags:{element:'neutral',behavior:'passive',effect:null,trigger:pool.on} };
+}
+const POOL_SNACKS = [
+  poolSnackDef('big-nacho','big nacho','rare','spawn reserve balls as an extra row.',{on:'round-start',do:'reserve-row'},30),
+  poolSnackDef('small-nacho','small nacho','rare','bottom row stays home. other rows double value.',{on:'round-start',do:'small-rack'},30),
+  poolSnackDef('apex-double','apex double','uncommon','front ball counts double.',{on:'round-start',do:'apex-double'},22),
+  poolSnackDef('mooncake','mooncake','rare','pocket 8 in a rack: trigger every pocket effect.',{on:'threshold',do:'trigger-all-pocket',n:8},34),
+  poolSnackDef('after-eight','after eight','rare','pockets −1 mult until 8 pocketed, then +2.',{on:'threshold',do:'after-eight',n:8},32),
+  poolSnackDef('classic-taco','classic taco','uncommon','3 pockets in one shot: all pockets +2 score.',{on:'threshold',do:'taco',n:3},24),
+  poolSnackDef('tiger-roll','tiger roll','rare','round end: launch every ball.',{on:'round-end',do:'launch-all'},30),
+  poolSnackDef('muffin','muffin','uncommon','round end: pocket your highest-value ball.',{on:'round-end',do:'pocket-highest'},24),
+  poolSnackDef('love-cake','love cake','uncommon','sell: +1 life.',{on:'sell',do:'heal'},20),
+  poolSnackDef('vitamins','vitamins','uncommon','sell: gain an upgrade ball.',{on:'sell',do:'upgrade-ball'},20),
+  poolSnackDef('halo-halo','halo-halo','uncommon','sell: reroll the shop free.',{on:'sell',do:'reroll-shop'},18),
+  poolSnackDef('cereal','cereal','common','first ball pocketed each rack: +2 value forever.',{on:'pocket-any',do:'cereal',amt:2},16),
+  poolSnackDef('chocolate','chocolate','common','first ball hit each shot: +1 value.',{on:'hit-ball',do:'chocolate',amt:1},16),
+  poolSnackDef('black-olive','black olive','common','round start: −1 shot, +¤8.',{on:'round-start',do:'olive'},14),
+  poolSnackDef('crisp-sandwich','crisp sandwich','uncommon','pockets −1 mult, +5 score each.',{on:'round-start',do:'crisp'},22),
+  poolSnackDef('croissant','croissant','uncommon','round start: every rack ball +1 value.',{on:'round-start',do:'buff-all',amt:1},22),
+  poolSnackDef('pyro-snack','kindling snack','rare','fire build: pocket a fire ball, buff another fire ball +3.',{on:'pocket-any',do:'element-buff',element:'fire',amt:3},28),
+];
+const POOL_ULTIMATES = [
+  { id:'pool-ledger-closed', name:'ledger closed', glyph:'▤', ending:'the books balance. process exited with code 0',
+    desc:'every pocket at +3 mult or more, then fire it.' },
+  { id:'pool-monochrome', name:'monochrome', glyph:'◐', ending:'one color, no survivors',
+    desc:'seven rack balls of one element, then fire it.' },
+  { id:'pool-hostile-takeover', name:'hostile takeover', glyph:'☠', ending:'the horde works for you now',
+    desc:'pocket an opponent ball in every pocket across the run, then fire it.' },
+  { id:'pool-full-rack', name:'full rack', glyph:'⬢', ending:'ten balls, no reserve, no regrets',
+    desc:'clear a rack with a full triangle and empty reserve, then fire it.' },
+];
+
 // ---------- per-mode translations (oz round 35) ----------
 // every orb/passive needs a translation per mode. pachinko is the
 // authored default (identity, unchanged). pool has no firewall, no
