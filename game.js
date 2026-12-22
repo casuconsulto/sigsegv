@@ -5106,6 +5106,7 @@ function poolSellSnack(id){
   const def=findDef(id), price=Math.round((def.price||18)*0.6);
   P.snacks.splice(i,1); P.currency+=price; P.earned+=price;
   slog('pool-snack-sell',{id,price}); replayInput('pool-snack-sell',{id});
+  if(def.pool?.on==='sell') poolSnackEffect(def,'sell',{});
   poolDispatch('sell',{snack:def});
   poolSave(); return price;
 }
@@ -6066,7 +6067,7 @@ function poolRenderShop(){
       const [z,j]=e.dataTransfer.getData('text/plain').split(':');
       if(!z) return; P.shopSel={zone:z,i:Number(j)}; poolShopTap(ref); };
   });
-  const sellBtn=$('pool-shop-deck').querySelector('[data-pool-sell]');
+  const sellBtn=$('pool-shop-deck').querySelectorAll('[data-pool-sell]')[0];
   if(sellBtn){
     sellBtn.onclick=()=>{ if(P.shopSel){ poolSellInst(P.shopSel); P.shopSel=null; poolRenderShop(); updateHud(); } };
     sellBtn.ondragover=e=>e.preventDefault();
@@ -6087,7 +6088,7 @@ function poolRenderShop(){
     btn.onclick=onclick; box.appendChild(btn); return btn;
   };
   const room=P.slots.some(x=>!x)||P.reserve.some(x=>!x);
-  for(const item of P.shop){
+  for(const item of P.shop||[]){
     if(item.kind==='orb'){
       const d=findDef(item.id);
       const glyph=d.glyph||ELEMENTS[d.tags.element].glyph;

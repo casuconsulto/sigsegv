@@ -22,14 +22,14 @@ it and play in airplane mode.
   segmentation fault. elites with affixes, phase bosses, timed
   jackpot slots, and a hidden family cap that quietly narrows your
   offers once your build has an identity.
-- **pool (prototype)** — the same content re-dealt as billiards:
-  the orbs you unlock *are* the rack. pocket effect balls to hit
-  the rack's score target inside your move budget; horde bodies are
-  barricades guarding lanes and pockets. drag back to pull the cue,
-  release to strike; shop between racks for more balls. every orb
-  and passive has a documented pool translation (native /
-  translated / partial / gap — gaps are named, never silently
-  pretending).
+- **pool** — the same content re-dealt as billiards: your balls sit
+  in a 10-slot triangle rack (reserve mini-triangle holds 6 more).
+  pocket balls for score until shots run out or the table clears;
+  the target is checked at rack end. pachinko opponents and affixes
+  are buyable balls with translated effects — curse or beneficial.
+  shop between racks: buy, sell, swap slots, drag-merge duplicates
+  to level, cocktail two balls into one, snacks as run passives.
+  endless racks, boss ball every fifth, provoked endgame states.
 
 ## content
 
