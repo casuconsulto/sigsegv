@@ -6363,6 +6363,14 @@ function renderPool(){
     ctx.fillStyle='#ffd24d'; ctx.font='bold 13px monospace';
     ctx.fillText(P.pocketBlocked[p.id]?'✕':`×${pk.mult+(P.pocketBonus[p.id]||0)}`,pk.x,pk.y+4);
   }
+  // cue ball on screen from rack start (oz 2026-12-22): before first
+  // strike / after scratch there is no live cue body yet, draw the
+  // respotted cue at head spot regardless of aiming state
+  if (P.phase==='play' && !poolLiveCue()){
+    const c = poolCuePos();
+    ctx.fillStyle='#fff'; ctx.strokeStyle='#0a0e14'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(c.x,c.y,11,0,7); ctx.fill(); ctx.stroke();
+  }
   // aim line + ghost + deflection (generous, Ultrapool feel)
   if (P.phase==='play' && (poolIsAiming() || P.cueDrag)){
     const aim = poolIsAiming() ? poolAimLine() : {cue:poolCuePos(),dx:Math.cos(P.aim),dy:Math.sin(P.aim)};
