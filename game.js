@@ -6092,9 +6092,8 @@ function poolDeckChipsHTML(clickable, compact){
   }).join('');
 }
 function poolTranslationHtml(id){
-  const tr = modeTranslation('pool', id);
-  if (!tr || tr.status==='native') return '';
-  return `<div class="ctags">pool ${tr.status}: ${tr.pool}</div>`;
+  // translation status/notes are dev audit data, never card copy (oz 2026-12-22)
+  return '';
 }
 function poolRenderShop(){
   const P = G.pool;
@@ -6848,7 +6847,7 @@ function cardHtml(offer){
   } else {
     body += `<div>${d.desc}</div>`;
     if (d.kind==='orb') body += `<div class="ctags">dmg ${d.dmg} · cooldown ${d.cooldown}s</div>`;
-    else if (d.levels) body += `<div class="clevels">${d.levels.slice(1).map((t,i)=>`lv${i+2}: ${t}`).join('<br>')}</div>`;
+    // future levels are discovered by taking them, not listed ahead (oz 2026-12-22)
   }
   if (offer.cursesBorne)
     body += `<div class="curse">☠ no new curse — price already paid:</div>`
