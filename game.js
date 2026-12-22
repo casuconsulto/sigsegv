@@ -6255,7 +6255,7 @@ function poolEnd(won){
   $('pool-controls').classList.add('hidden');
   $('end-title').textContent = won ? 'pool: rack cleared' : 'segmentation fault (core dumped)';
   $('crashdump').textContent =
-`mode: pool (prototype)
+`mode: pool
 seed: ${G.seed} · traits: ${seedTraits(G.seed).labels.join(', ')}
 ending: out of lives on rack ${P.rack} (score target missed)
 score: ${P.score}   shots: ${P.shots}   best combo: ×${P.comboBest}
@@ -7143,7 +7143,7 @@ function renderTuning(){
     xpRate:'xp rate ×', rarityLuck:'bonus luck',
     gravity:'gravity px/s²', restitution:'bounce restitution',
     barricadeKnockback:'barricade knockback px/s', barricadeStun:'barricade stun s',
-    enemyCollision:'enemy collision (prototype) — walls + push chains' };
+    enemyCollision:'enemy collision — walls + push chains' };
   const ranges = { firewallHp:[60,300,10], rarityLuck:[0,20,1],
     gravity:[100,1200,10], restitution:[0.05,1,0.05],
     barricadeKnockback:[0,400,5], barricadeStun:[0,1,0.02] };
