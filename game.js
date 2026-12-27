@@ -1319,19 +1319,20 @@ function renderFusionChoice(){
   };
   if (fc.stage==='root'){
     $('levelup-title').textContent = '⬢ fusion bubble — choose';
-    card(`<div class="cname">⬆ random level-ups ×${fc.levelups}</div>
+    // count stays hidden until taken (oz 2026-12-27): the banner
+    // after applying names what actually leveled
+    card(`<div class="cname">⬆ random level-ups</div>
       <div class="ctags">fusion bubble</div>
-      <div>${fc.levelups} random level-ups across your build (orbs + passives, caps respected, evolutions trigger)</div>`,
+      <div>random level-ups across your build (orbs + passives, caps respected, evolutions trigger)</div>`,
       () => { replayInput('fusion-choice', { action:'levelups' });
               applyFusionChoice({ action:'levelups' }); });
     const pairs = eligibleFusions();
-    const btn = card(`<div class="cname">⬢ fuse two max-level orbs</div>
+    // no eligible pair, no fusion card at all (oz 2026-12-27) —
+    // a disabled option you cannot use is not a choice
+    if (pairs.length) card(`<div class="cname">⬢ fuse two max-level orbs</div>
       <div class="ctags">fusion bubble · ${pairs.length} pair${pairs.length===1?'':'s'} eligible</div>
-      <div>${pairs.length
-        ? 'pick two lv5 orbs: they become one orb, effects stack, slot freed. authored recipes get their name.'
-        : 'needs two orbs at lv5 (max). none eligible yet — take the level-ups.'}</div>`,
+      <div>pick two lv5 orbs: they become one orb, effects stack, slot freed. authored recipes get their name.</div>`,
       () => { fc.stage='first'; renderFusionChoice(); });
-    btn.disabled = !pairs.length;
     $('btn-reroll').textContent = 'fusion bubble'; $('btn-reroll').disabled = true;
     $('btn-skip').textContent = 'choose one'; $('btn-skip').disabled = true;
   } else {

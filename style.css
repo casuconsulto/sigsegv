@@ -41,7 +41,11 @@ html, body { height: 100%; background: var(--bg); color: var(--ink);
 #setbonus { color: var(--accent); }
 #banner { position: absolute; top: 22%; left: 0; right: 0; text-align: center; font-size: 20px; font-weight: 700;
   color: var(--accent); text-shadow: 0 2px 8px #000; padding: 0 16px; }
-#btn-supernova, #btn-ultimate { position: absolute; bottom: 56px; left: 50%; transform: translateX(-50%);
+#btn-supernova, #btn-ultimate { position: absolute; bottom: 132px; left: 50%; transform: translateX(-50%);
+  /* above .screen (z 5) and clear of the reroll/skip row: an armed
+     ultimate stays tappable during upgrade/fusion/evolution choices
+     (oz 2026-12-27, assay trapped behind the level-up screen) */
+  z-index: 6;
   background: #3a2408; border: 2px solid var(--accent); color: var(--accent);
   font-size: 16px; font-weight: 700; padding: 14px 20px; border-radius: 12px; }
 #pause-build { width: 100%; max-width: 460px; text-align: left; display: flex; flex-direction: column; gap: 16px; }

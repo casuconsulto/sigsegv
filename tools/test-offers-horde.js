@@ -137,5 +137,35 @@ function spawnCount(mass){
   T.tuning().hordeMass = 1; // restore default for any later suites in-process
 }
 
+// ---- fusion bubble: no fuse card when unusable, count hidden ----
+{
+  T.seed(4242); T.start();
+  const G = T.state();
+  T.openFusionChoice(); // fresh build: no lv5 pair
+  const cards = elements.get('cards').children;
+  ok(cards.length === 1, 'no fusion card when no pair eligible',
+    `${cards.length} cards`);
+  ok(!/×\d|\d+ random/.test(cards[0].innerHTML),
+    'random level-up count hidden before taking', cards[0].innerHTML);
+  const [a, b] = T.data.ORBS.slice(0,2).map(o=>o.id);
+  G.orbsOwned[a] = 5; G.orbsOwned[b] = 5;
+  T.openFusionChoice();
+  const cards2 = elements.get('cards').children;
+  ok(cards2.length === 2 && /fuse two/.test(cards2[1].innerHTML),
+    'fusion card appears when a pair is eligible');
+  ok(!/×\d|\d+ random/.test(cards2[0].innerHTML),
+    'count still hidden with fusion available');
+}
+
+// ---- armed ultimate tappable above choice screens ----
+{
+  const css = fs.readFileSync(path.join(root,'style.css'),'utf8');
+  const m = css.match(/#btn-supernova, #btn-ultimate \{([^}]*)\}/);
+  ok(!!m && /z-index:\s*6/.test(m[1]),
+    'armed button stacks above .screen (z 5)');
+  ok(!!m && /bottom:\s*132px/.test(m[1]),
+    'armed button clears the reroll/skip row');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
