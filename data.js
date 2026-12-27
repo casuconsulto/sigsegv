@@ -1117,6 +1117,7 @@ const TUNING_DEFAULTS = {
   gravity: 620, restitution: 0.45, // pachinko fall, low bounce (oz playtest 2026-12-18)
   barricadeKnockback: 155, barricadeStun: 0.26, // impact weight at the firewall (oz round 2)
   enemyCollision: 1, // prototype (oz 2026-12-19): enemies take physical space, walls + push chains. default ON so oz feels it; tuning toggle off = old overlap behavior, same-seed A/B
+  hordeMass: 1, // prototype (oz 2026-12-27): beefier, more numerous, slower horde — a mass approaching, not mad shapes. default ON so oz feels it; tuning toggle off = old horde, same-seed A/B
 };
 
 

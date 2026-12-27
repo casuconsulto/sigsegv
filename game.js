@@ -60,6 +60,11 @@ function sfx(kind, element){
   else if (kind==='breach') tone(160, 0.15, 'square', 0.08, 80);
 }
 const tuning = Object.assign({}, TUNING_DEFAULTS, store.get('tuning', {}));
+// horde mass prototype (oz 2026-12-27): one toggle, three multipliers.
+// hp and numbers up, speed down — pressure arrives as a slow mass
+// the build has to chew through, not fast loose shapes.
+const HORDE_MASS = { hp:2, spawn:1.6, speed:0.6, radius:1.1, cap:200 };
+const hordeMass = () => tuning.hordeMass ? HORDE_MASS : null;
 
 function hexLerp(a,b,k){
   const pa=[1,3,5].map(i=>parseInt(a.slice(i,i+2),16)), pb=[1,3,5].map(i=>parseInt(b.slice(i,i+2),16));
@@ -610,6 +615,7 @@ function openResim(data, from){
   // exports predating the collision prototype ran legacy overlap;
   // absence of the key means off, whatever the current default is
   if (!data.tuning || !('enemyCollision' in data.tuning)) tuning.enemyCollision = 0;
+  if (!data.tuning || !('hordeMass' in data.tuning)) tuning.hordeMass = 0;
   if (data.field){ W = data.field.w; H = data.field.h; }
   RESIM = true;
   if (RV.checkpoints.length){
@@ -1574,9 +1580,11 @@ function spawnEnemy(force){
   // horde catches up compositionally (oz balance goal): gentle early ramp,
   // quadratic late escalation so qualitative leveling can't outrun it forever
   const hpScale = (1 + t/65) * (1 + Math.pow(Math.max(0,t-150)/115, 2))
-    * (1 + Math.max(0,t-300)/55) * tuning.enemyHp; // overclock phase: even broken builds end
+    * (1 + Math.max(0,t-300)/55) * tuning.enemyHp
+    * (hordeMass()?.hp || 1); // overclock phase: even broken builds end
   const en = {
-    def, affinity, x: rand(30, W-30), y: H + 30, r: def.radius,
+    def, affinity, x: rand(30, W-30), y: H + 30,
+    r: def.radius * (hordeMass()?.radius || 1),
     hp: def.hp*hpScale, maxHp: def.hp*hpScale, speed: def.speed*rand(0.85,1.15),
     dmg: def.dmg * (1 + Math.max(0,t-160)/115) * (1 + Math.max(0,t-300)/70) * (1 + Math.max(0,t-480)/240), xp: def.xp, affixes:[], burn:0, burnDps:0, venom:0, venomDps:0,
     slow:0, slowPct:0, chew:0, kbVy:0, stun:0, elite:false, name:null, armor:0, flash:0, curseStacks:0,
@@ -2980,8 +2988,9 @@ function update(dt){
   // spawning: continuous pressure + pulses
   G.spawnTimer -= dt;
   // faster pressure (oz playtest): ~40% shorter interval, pulses earlier
-  const interval = clamp(0.82 - G.t/300, 0.24, 0.82) / tuning.spawnRate;
-  if (G.spawnTimer<=0 && G.enemies.length<140){
+  const interval = clamp(0.82 - G.t/300, 0.24, 0.82)
+    / (tuning.spawnRate * (hordeMass()?.spawn || 1));
+  if (G.spawnTimer<=0 && G.enemies.length<(hordeMass()?.cap || 140)){
     G.spawnTimer = interval;
     spawnEnemy();
     if (G.t>45 && rng()<0.4) spawnEnemy();
@@ -3462,6 +3471,7 @@ function update(dt){
     const speedMul = bannerBoost * (frozen||en.frozen>0?0:1) * (1-en.slowPct) * (en.burn>0 ? 1-S.burnSlow : 1)
       * ((G.orbsOwned.umbra>=5 && en.curseStacks) ? Math.max(0.45, 1-en.curseStacks*0.03) : 1)
       * S.hordeSpeedMul * tuning.enemySpeed
+      * (en.boss ? 1 : (hordeMass()?.speed || 1))
       * (powerActive('slowmo') ? 0.35 : 1)
       * (G.t<(G.hordeBuffUntil||0) ? 1.3 : 1);
     if (S.rootDrag && en.slow>0 && en.y < firewallY()+150) en.y += 14*dt;
@@ -5956,6 +5966,10 @@ function poolOpenLevelup(thenShop){
   const offers = poolPassiveOffers(3);
   G.currentOffers = offers; // resim snack-pick applies the rolled offer
   slog('pool-snack-offers', { level:G.level, options:offers.map(o=>o.def.id) });
+  if (!offers.length){ // pool exhausted: convert like a skip, never strand
+    poolPayRaw(8, W/2, poolTable().top+90, 'snack skip');
+    poolFinishLevelup(); return;
+  }
   if (RESIM) return; // no DOM/screen steal in resim (oz 2026-12-27)
   $('levelup-title').textContent = `level ${G.level} — passive pick 1`;
   const box = $('cards'); box.innerHTML = '';
@@ -6792,11 +6806,24 @@ function cardHtml(offer){
   return `<div class="cname">${ELEMENTS[d.tags.element].glyph} ${d.name}${ownedLvl?` lv${ownedLvl}→${ownedLvl+1}`:''}</div>
     <div class="ctags">${tags} · <span class="pips">${pips}</span></div>${body}`;
 }
+function emptyLevelupConvert(){
+  // offer pool exhausted (every slot maxed, oz 2026-12-27 lv35):
+  // never strand the player on an empty choice screen — the level
+  // converts to the skip repair and play continues
+  G.levelup = false;
+  if (!S.noRepair) gainFw(G.fwMax*0.18);
+  banner('no upgrades left — firewall repaired');
+  slog('levelup-empty', { level:G.level });
+  if (!RESIM) hideScreens();
+  if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
+}
 function openLevelup(){
   G.levelup = true;
   if (S.gcReroll) G.rerolls++;
+  const offers = rollOffers(3 + (S.offerBonus||0));
+  if (!offers.length){ emptyLevelupConvert(); return; }
   if (!RESIM) $('levelup-title').textContent = `level ${G.level} — pick 1`;
-  renderOffers(rollOffers(3 + (S.offerBonus||0)));
+  renderOffers(offers);
   // resim: offers roll identically, but the levelup screen must not
   // steal the replay screen — nothing ever showed it again, so the
   // replay looked frozen at the first upgrade choice (oz 2026-12-27)
@@ -6828,13 +6855,21 @@ function renderOffers(offers){
   }
   $('btn-reroll').textContent = `↻ reroll (${G.rerolls})`;
   $('btn-reroll').disabled = G.rerolls<=0;
+  $('btn-reroll').onclick = doReroll;
   $('btn-skip').textContent = S.noRepair ? 'skip (repair disabled by curse)' : 'skip → repair firewall +18%';
+  // evolution/fusion screens disable skip; without this reset it
+  // stayed dead on every later upgrade screen (oz 2026-12-27)
+  $('btn-skip').disabled = false;
+  $('btn-skip').onclick = doSkip;
 }
 function doReroll(){
   if (G.rerolls<=0) return;
   replayInput('reroll'); slog('reroll', { left:G.rerolls-1 });
   G.rerolls--; if (S.diceReroll) G.pity += 1;
-  declineOfferedUltimates(); renderOffers(rollOffers(3 + (S.offerBonus||0)));
+  declineOfferedUltimates();
+  const offers = rollOffers(3 + (S.offerBonus||0));
+  if (!offers.length){ emptyLevelupConvert(); return; }
+  renderOffers(offers);
 }
 function doSkip(){
   replayInput('skip'); slog('skip', { sacrificeStacks:G.sacrificeStacks||0, loadedDice:!!S.loadedDice });
@@ -7067,8 +7102,9 @@ $('btn-nuke-yes').onclick = () => {
 };
 
 // tuning panel: values reportable as numbers (spec §10)
+const TUNING_TOGGLES = new Set(['enemyCollision','hordeMass']);
 function tuningDisplay(k){
-  if (k==='enemyCollision') return tuning[k]?'on':'off';
+  if (TUNING_TOGGLES.has(k)) return tuning[k]?'on':'off';
   if (['orbSpeed','orbDamage','enemyHp','enemySpeed','spawnRate','xpRate','restitution'].includes(k))
     return pct(tuning[k]);
   return String(Math.round(tuning[k]*100)/100).replace(/\.0+$/,'');
@@ -7079,12 +7115,13 @@ function renderTuning(){
     xpRate:'xp rate ×', rarityLuck:'bonus luck',
     gravity:'gravity px/s²', restitution:'bounce restitution',
     barricadeKnockback:'barricade knockback px/s', barricadeStun:'barricade stun s',
-    enemyCollision:'enemy collision — walls + push chains' };
+    enemyCollision:'enemy collision — walls + push chains',
+    hordeMass:'horde mass — beefy, numerous, slow' };
   const ranges = { firewallHp:[60,300,10], rarityLuck:[0,20,1],
     gravity:[100,1200,10], restitution:[0.05,1,0.05],
     barricadeKnockback:[0,400,5], barricadeStun:[0,1,0.02] };
   $('tuning-body').innerHTML = Object.keys(TUNING_DEFAULTS).map(k=>{
-    if (k==='enemyCollision') return `
+    if (TUNING_TOGGLES.has(k)) return `
     <label>${labels[k]} <span class="tval" id="tv-${k}">${tuning[k]?'on':'off'}</span>
       <input type="checkbox" id="t-${k}" ${tuning[k]?'checked':''}>
     </label>`;
@@ -7096,11 +7133,11 @@ function renderTuning(){
     </label>`; }).join('');
   for (const k of Object.keys(TUNING_DEFAULTS))
     $('t-'+k).oninput = e=>{
-      tuning[k] = k==='enemyCollision' ? (e.target.checked?1:0) : +e.target.value;
+      tuning[k] = TUNING_TOGGLES.has(k) ? (e.target.checked?1:0) : +e.target.value;
       $('tv-'+k).textContent = tuningDisplay(k);
       store.set('tuning',tuning);
       // mid-run toggle is a replay input, so resim follows the A/B flip
-      if (k==='enemyCollision') replayInput('tuning', { key:k, value:tuning[k] });
+      if (TUNING_TOGGLES.has(k)) replayInput('tuning', { key:k, value:tuning[k] });
     };
 }
 $('btn-tuning-copy').onclick = async () => {
@@ -7322,7 +7359,8 @@ function frame(now){
 requestAnimationFrame(frame);
 
 // test hooks (headless verification)
-window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(),
+window.__sigsegv = { start:()=>startGame(null), seed:n=>{ pendingSeed=n>>>0; },
+  state:()=>G, stats:()=>effStats(),
   points:()=>elementPoints(), renderPauseBuild, pauseGame, offers:()=>rollOffers(3), apply:applyOffer,
   ultimates:ULTIMATES, data:{ORBS,PASSIVES,ANOMALOUS,CURSED,SECRET,ENEMIES},
   requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall, logDamage, updateHud,
@@ -7336,7 +7374,7 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   seedTraits, parseSeed, stateHash, snapshotState, restoreSnapshot,
   openResim, importReplayData, resimSeekStep, resimStep, doReroll, doSkip,
   recordLauncherSample, captureCheckpoint, replayInput, openLevelup, openReplay, closeReplay, viewer:()=>RV,
-  enemyCollisionStep, enemyMass, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow,
+  enemyCollisionStep, enemyMass, spawnEnemy, tuning:()=>tuning, dropXpOrb, xpOrbTick, collectXpOrb, magnetRadiusNow,
   gainXp, xpMultiplierNow, renderXpOrbs, saveRun, loadSave, rollOffers,
   levelCapFor, atLevelCap, offerPool, maybeEvolution, applyEvolution, renderEvolution, traits:()=>G?.traits,
   makeFusedDef, eligibleFusions, fusionOffer, applyFusion, hasEffect, snapshotState, restoreSnapshot,
