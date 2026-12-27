@@ -481,13 +481,27 @@ function resimDataUsable(d){
 }
 function applyResimInput(inp){
   if (inp.type==='pick'){
+    // checkpoint taken before the choice opened: open it now so the
+    // recorded pick lands instead of being dropped
+    if (!G.levelup && G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
     if (!G.levelup) return;
     let offer = (G.currentOffers||[]).find(o=> inp.ultimate
       ? o.ultimate?.id===inp.ultimate
       : inp.fusion ? (o.fusion && o.fusion.parents.join()===inp.fusion.join())
       : o.def?.id===inp.id);
     if (!offer && inp.fusion) offer = fusionOffer(inp.fusion[0], inp.fusion[1], inp.recipe);
-    if (!offer) return;
+    // divergence fallback: rebuild the recorded pick rather than
+    // leaving G.levelup set forever (a frozen replay)
+    if (!offer && inp.ultimate)
+      offer = { ultimate:ULTIMATES.find(u=>u.id===inp.ultimate) };
+    if (!offer && inp.id && findDef(inp.id))
+      offer = { def:findDef(inp.id),
+        curses:(inp.curses||[]).map(cid=>(findDef(inp.id)?.cursePool||[]).find(c=>c.id===cid)).filter(Boolean) };
+    if (!offer || (inp.ultimate && !offer.ultimate)){
+      G.levelup = false;
+      if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
+      return;
+    }
     if (!offer.ultimate) declineOfferedUltimates();
     const evolved = applyOffer(offer);
     if (evolved){ renderEvolution(); return; }
@@ -502,12 +516,33 @@ function applyResimInput(inp){
   else if (inp.type==='resume'){ G.paused = false; }
   else if (inp.type==='tuning' && inp.key in TUNING_DEFAULTS) tuning[inp.key] = inp.value;
   else if (inp.type==='evo'){
-    if (G.evoPending) applyEvolution(inp.trait);
+    if (G.evoPending && !applyEvolution(inp.trait) && G.evoPending?.options?.length)
+      applyEvolution(G.evoPending.options[0]); // diverged options: never freeze
     if (G.evoPending){ renderEvolution(); return; }
+    if (G.mode==='pool'){ poolFinishLevelup(); return; }
     G.levelup = false;
     if (G.pendingLevelups>0){ G.pendingLevelups--; openLevelup(); }
   } else if (inp.type==='fusion-choice'){
-    applyFusionChoice(inp);
+    if (!applyFusionChoice(inp) && G.fusionChoice) finishFusionChoice();
+  } else if (inp.type==='pool-snack-pick' && G?.pool){
+    // recorded since the pool redesign but never handled: G.levelup
+    // stayed set and pool replays froze at the first snack pick
+    if (!G.levelup && G.pendingLevelups>0){
+      G.pendingLevelups--; poolOpenLevelup(G.pool.afterLevelupShop); }
+    let offer = (G.currentOffers||[]).find(o=>o.def?.id===inp.id);
+    if (!offer && findDef(inp.id))
+      offer = { def:findDef(inp.id),
+        curses:(inp.curses||[]).map(cid=>(findDef(inp.id)?.cursePool||[]).find(c=>c.id===cid)).filter(Boolean) };
+    if (offer){
+      const evolved = applyOffer(offer);
+      if (evolved){ renderEvolution(); return; }
+    }
+    poolFinishLevelup();
+  } else if (inp.type==='pool-snack-reroll' && G?.pool){
+    if (G.rerolls>0){ G.rerolls--; poolOpenLevelup(G.pool.afterLevelupShop); }
+  } else if (inp.type==='pool-snack-skip' && G?.pool){
+    poolPayRaw(8, W/2, poolTable().top+90, 'snack skip');
+    poolFinishLevelup();
   } else if (inp.type==='pool-start'){ startPool(inp.seed); }
   else if (inp.type==='pool-shot' && G?.pool){ G.pool.aim=inp.aim; G.pool.power=inp.power; poolStrike(); }
   else if (inp.type==='pool-buy' && G?.pool){
@@ -4890,10 +4925,11 @@ function render(){
       ctx.beginPath(); ctx.arc(pos.x-8+k*16, pos.y-20, 3.5, 0, 7); ctx.fill(); }
   }
   drawCooldowns();
-  // anomalous glitch tear
+  // anomalous glitch tear (cosmetic: Math.random, never the seeded
+  // gameplay stream — render-rate rng draws break resim determinism)
   if (G.picks.some(p=>findDef(p.id)?.rarity==='anomalous') && !settings.reduced){
     ctx.fillStyle='rgba(255,122,89,0.12)';
-    for (let i=0;i<4;i++) ctx.fillRect(rand(0,W), rand(0,H), rand(20,90), 3);
+    for (let i=0;i<4;i++) ctx.fillRect(Math.random()*W, Math.random()*H, 20+Math.random()*70, 3);
   }
   // damage numbers
   ctx.textAlign='center';
@@ -5242,14 +5278,14 @@ function startPool(seed, resumeSave){
   rebuildStats(); checkSets();
   slog('pool-start', { seed:G.seed, resumed:!!resumeSave });
   replayInput('pool-start', { seed:G.seed });
-  hideScreens(); $('hud').classList.remove('hidden');
-  $('pool-controls').classList.remove('hidden');
+  if (!RESIM){ hideScreens(); $('hud').classList.remove('hidden');
+    $('pool-controls').classList.remove('hidden'); }
   if (resumeSave && P.phase==='shop'){ poolOpenShop(true); }
   else { P.rack=Math.max(0,(P.rack||1)-1); poolNextRack(); }
   updateHud();
 }
 function poolSave(){
-  const P=G?.pool; if(!P || G.ended) return;
+  const P=G?.pool; if(RESIM || !P || G.ended) return;
   const { rackBalls,balls,cue,cueDrag,adjacencyFrozen,shopSel,...pool } = P;
   store.set('pool-save',{ seed:G.seed, level:G.level, xp:G.xp, xpNext:G.xpNext,
     orbsOwned:G.orbsOwned, picks:G.picks, customOrbs:G.customOrbs||{}, poolUidSeq, pool });
@@ -5917,16 +5953,19 @@ function poolPassiveOffers(n){
 function poolOpenLevelup(thenShop){
   G.levelup = true;
   G.pool.afterLevelupShop = !!thenShop;
-  $('levelup-title').textContent = `level ${G.level} — passive pick 1`;
   const offers = poolPassiveOffers(3);
+  G.currentOffers = offers; // resim snack-pick applies the rolled offer
   slog('pool-snack-offers', { level:G.level, options:offers.map(o=>o.def.id) });
+  if (RESIM) return; // no DOM/screen steal in resim (oz 2026-12-27)
+  $('levelup-title').textContent = `level ${G.level} — passive pick 1`;
   const box = $('cards'); box.innerHTML = '';
   for (const offer of offers){
     const btn = document.createElement('button');
     btn.className = 'card r-' + offer.def.rarity;
     btn.innerHTML = cardHtml(offer) + poolTranslationHtml(offer.def.id);
     btn.onclick = () => {
-      replayInput('pool-snack-pick', { id:offer.def.id });
+      replayInput('pool-snack-pick', { id:offer.def.id,
+        curses:(offer.curses||[]).map(c=>c.id) });
       const evolved = applyOffer(offer);
       if (evolved){ renderEvolution(); return; }
       poolFinishLevelup();
@@ -5937,11 +5976,13 @@ function poolOpenLevelup(thenShop){
   $('btn-reroll').disabled = G.rerolls<=0;
   $('btn-reroll').onclick = () => {
     if (G.rerolls<=0) return;
+    replayInput('pool-snack-reroll');
     G.rerolls--; poolOpenLevelup(G.pool.afterLevelupShop);
   };
   $('btn-skip').textContent = 'skip → +¤8';
   $('btn-skip').disabled = false;
   $('btn-skip').onclick = () => {
+    replayInput('pool-snack-skip');
     poolPayRaw(8, W/2, poolTable().top+90, 'snack skip');
     slog('pool-snack-skip', { currency:G.pool.currency, escrow:G.pool.escrow||0 });
     poolFinishLevelup();
@@ -5949,8 +5990,9 @@ function poolOpenLevelup(thenShop){
   show('screen-levelup');
 }
 function poolFinishLevelup(){
-  G.levelup = false; hideScreens();
-  $('btn-reroll').onclick = doReroll; $('btn-skip').onclick = doSkip;
+  G.levelup = false;
+  if (!RESIM){ hideScreens();
+    $('btn-reroll').onclick = doReroll; $('btn-skip').onclick = doSkip; }
   if (G.pendingLevelups>0){ G.pendingLevelups--; poolOpenLevelup(G.pool.afterLevelupShop); return; }
   if (G.pool.afterLevelupShop){ G.pool.afterLevelupShop=false; poolOpenShop(); return; }
   if (G.pool.phase!=='shop') G.pool.phase = 'play';
@@ -5999,6 +6041,7 @@ function poolOpenShop(resumed=false){
   poolCheckUltimates();
   slog('pool-shop-open',{rack:P.rack,currency:P.currency,retry:P.retry,
     items:P.shop.map(i=>i.kind+':'+i.id+'@'+i.price)});
+  if (RESIM) return; // shop state rolls identically; no screen steal
   $('pool-controls').classList.add('hidden');
   poolRenderShop(); show('screen-pool-shop'); updateHud(); poolSave();
 }
@@ -6039,6 +6082,7 @@ function poolShopTap(ref){
   poolRenderShop();
 }
 function poolRenderShop(){
+  if (RESIM) return;
   const P=G.pool;
   $('pool-shop-title').textContent=P.retry?`rack ${P.rack} again — shop`:`rack ${P.rack} cleared — shop`;
   $('pool-shop-status').textContent=
@@ -6219,6 +6263,7 @@ function poolCocktail(aUid,bUid,cost){
 function poolEnd(won, ultimate){
   const P=G.pool;
   G.ended=true; P.phase='over';
+  if (RESIM) return; // state is the deliverable, no store/screen writes
   store.set('pool-save',null);
   slog('pool-end',{rack:P.rack,score:P.score,currency:P.currency,
     earned:P.earned,pocketed:P.pocketed,shots:P.shots,ending:ultimate?.ending||null});
@@ -6239,7 +6284,7 @@ passives: ${G.picks.map(p=>`${findDef(p.id).name} lv${p.lvl}`).join(', ')||'none
   show('screen-end'); $('hud').classList.add('hidden');
 }
 function poolSyncControls(){
-  const P=G?.pool; if(!P) return;
+  const P=G?.pool; if(RESIM || !P) return;
   $('pool-status').textContent=
     `rack ${P.rack}${P.rack%5===0?' ☠':''} · ${P.rackScore}/${P.scoreTarget} · moves ${P.movesLeft} · ¤${P.currency}${P.escrow?` (+¤${P.escrow})`:''}`;
   $('pool-deck').innerHTML=poolDeckChipsHTML(true,true);
@@ -6752,7 +6797,10 @@ function openLevelup(){
   if (S.gcReroll) G.rerolls++;
   if (!RESIM) $('levelup-title').textContent = `level ${G.level} — pick 1`;
   renderOffers(rollOffers(3 + (S.offerBonus||0)));
-  show('screen-levelup');
+  // resim: offers roll identically, but the levelup screen must not
+  // steal the replay screen — nothing ever showed it again, so the
+  // replay looked frozen at the first upgrade choice (oz 2026-12-27)
+  if (!RESIM) show('screen-levelup');
 }
 function renderOffers(offers){
   G.currentOffers = offers;
@@ -7248,7 +7296,14 @@ function frame(now){
     if (RV.t>=t1){ RV.t=t1; RV.playing=false; }
     syncReplayControls();
   }
-  if (!(RV.open && RV.mode==='resim')){
+  // choice/pause/shop time is not sim time (oz 2026-12-27 replay
+  // freeze): step is the resim clock, so it must not advance while
+  // update() is gated — otherwise a replay sits frozen at the first
+  // upgrade choice for however long the player deliberated, and
+  // launcher samples pile onto the last executed step.
+  const blocked = G && (G.paused || G.levelup || G.ended ||
+    (G.mode==='pool' && G.pool?.phase==='shop'));
+  if (!(RV.open && RV.mode==='resim') && !blocked){
     stepAcc += dt;
     let steps = 0;
     while (stepAcc >= STEP && steps < 15){
@@ -7256,6 +7311,8 @@ function frame(now){
       if (G) G.step=(G.step||0)+1;
       recordLauncherSample();
       update(STEP); stepAcc -= STEP; steps++;
+      if (G && (G.paused || G.levelup || G.ended ||
+        (G.mode==='pool' && G.pool?.phase==='shop'))){ stepAcc = 0; break; }
     }
     if (steps>=15) stepAcc = 0; // tab was asleep; drop backlog, don't spiral
   }
@@ -7270,7 +7327,7 @@ window.__sigsegv = { start:()=>startGame(null), state:()=>G, stats:()=>effStats(
   ultimates:ULTIMATES, data:{ORBS,PASSIVES,ANOMALOUS,CURSED,SECRET,ENEMIES},
   requiresMet, buildProvides, levelDeltaText, orbLevelMods, cardHtml, startEnding, declineOfferedUltimates, renderOffers, damageFirewall, logDamage, updateHud,
   endingDuration:ENDING_DURATION, statsRaw:()=>S,
-  update, render, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
+  update, render, frame, newRun, findDef, codex:()=>codex, themes:THEMES, themeUnlocked, currentTheme,
   settings:()=>settings, applySettings, endRun, store, startDaily, dailySeed, renderCodex, sfx,
   replay:()=>RP, replayExportData, replaySnapshot, replayCapture, openReplay, closeReplay, replayViewer:()=>RV, drawReplay,
   sessionLog:()=>SL, sessionLogData, sessionLogText, slog, downloadDebugBundle,
