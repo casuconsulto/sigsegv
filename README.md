@@ -81,3 +81,10 @@ no build step. guard tests (node, no dependencies) live in
   `research/` — reference material.
 - `casu.json`, `casu-plugin.js`, `index.md` — declarations for
   casu, the maintainer's infra/registry tool; not needed to play.
+
+## glossary
+
+| term | meaning |
+|---|---|
+| registry | the list of projects and their deploy manifests |
+| estate | the whole set of projects and servers |
