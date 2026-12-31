@@ -711,3 +711,7 @@ oz screenshots: lv34 pick screen with one card, lv35 with zero cards and a skip 
 - fusion bubble root: the fuse card no longer renders at all when no lv5 pair is eligible (was shown disabled with an explanation). a choice you cannot take is not displayed.
 - random level-ups card hides its count (was `×N` in the title and body); the post-take banner naming what leveled is the reveal. count roll and rng stream unchanged.
 - verified headless: `tools/test-offers-horde.js` 18/18, other suites green. sw `sigsegv-v48-armed-above`, preview only. owed: oz phone check that the raised armed button reads well in normal play, not just over choices.
+
+## round 43 — prod flip (2026-12-30, oz)
+
+oz said "prod flip" in main chat. preview v48 promoted to canonical as the prod ingest bundle (switch stays prod, no development badge): pool redesign, replay-choice fix, empty-offer/skip fix, horde mass toggle, armed button above choices. local game files verified byte-identical to preview before shipping; all suites green (222). canonical verified after: sw `sigsegv-v48-armed-above`, `X-Served-From: prod`, deploy token observed live at canonical `/.deploy-token`, game.js hash matches preview/local. rollback: ingest rollback to previous bundle (v43). owed: oz phone check on canonical (sw update may need a reload), horde mass verdict still open.
